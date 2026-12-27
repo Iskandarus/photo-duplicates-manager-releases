@@ -12,7 +12,7 @@ Grab the latest installer from the [**Releases page**](https://github.com/Iskand
 | --- | --- |
 | Windows x64 | `PDM_<version>_x64-setup.exe` (or `.msi`) |
 | macOS Apple Silicon | `PDM_<version>_aarch64.dmg` |
-| macOS Intel | `PDM_<version>_x64.dmg` |
+| macOS Intel | `PDM_0.3.0_x64.dmg` of [0.3.0](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/v0.3.0-cm), the last version for it |
 | Linux x64 (Debian/Ubuntu) | `PDM_<version>_amd64.deb` |
 
 Installers are currently unsigned - expect a SmartScreen / Gatekeeper warning on first launch.
@@ -24,7 +24,7 @@ Installers are currently unsigned - expect a SmartScreen / Gatekeeper warning on
 - Preview and compare duplicates side by side before deleting
 - Reclaim disk space by removing redundant copies
 - Works fully offline - your photos never leave your computer
-- Cross-platform: Windows, macOS (Intel + Apple Silicon), and Linux
+- Cross-platform: Windows, macOS (Apple Silicon), and Linux
 
 ## Which version goes with which
 
@@ -32,6 +32,7 @@ Two different things are released here and they carry different numbers, because
 
 | Application | Core API | Resource manager SDK | Date |
 | --- | --- | --- | --- |
+| [0.4.0](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/v0.4.0-cm) | 3.1 | [3.1.0](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/sdk-v3.1.0) - the contract, the documents and `pdm-harness` | 2026-12-27 |
 | [0.3.0](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/v0.3.0-cm) | 3.0 | [3.0.5](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/sdk-v3.0.5) - the contract, the documents and `pdm-harness` | 2026-09-04 |
 | 0.2.2 and earlier | not published | not published | up to 2026-07-28 |
 
@@ -41,7 +42,7 @@ Every application release repeats its own row in its release notes, so the versi
 
 A **resource manager** is a program that owns a collection of photographs - a folder on a disk, a cloud drive, a photo service - and wants PDM to find the duplicates in it. Anybody can write one; you implement no API and serve nothing to PDM.
 
-Everything you need is one download: **[Resource manager SDK 3.0.5](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/sdk-v3.0.5)**, which is the newest `sdk-v*` release. This line names the current one; the table above says which application version it goes with.
+Everything you need is one download: **[Resource manager SDK 3.1.0](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/sdk-v3.1.0)**, which is the newest `sdk-v*` release. This line names the current one; the table above says which application version it goes with.
 
 | | |
 | --- | --- |
