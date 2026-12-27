@@ -15,6 +15,7 @@ This document, the contract and the rest of the prose ship as one zip, from the 
 ```text
 pdm-resource-manager-sdk-3.0.0.zip     core API 3.0, first publication
 pdm-resource-manager-sdk-3.0.1.zip     the same contract, a clearer guide
+pdm-resource-manager-sdk-3.1.0.zip     core API 3.1: a device may sign in with a code
 ```
 
 The first two numbers are the **core API version**, which is what your client negotiates with the `PDM-Core-Version` header on every request; the third counts re-publications of the same contract and means nothing to a client. A `.sha256` sits beside the zip.
@@ -26,10 +27,10 @@ PDM's own source is private, so what is in that zip is the whole of what an impl
 There is nothing to install in order to *write* a manager: it is an HTTP client of the contract, in whatever language you like. There is one tool worth having in order to *check* one, and it is **on the same release, under the same number**:
 
 ```text
-pdm-harness-3.0.1-win-x64.zip          one self-contained file, nothing to install
-pdm-harness-3.0.1-linux-x64.tar.gz
-pdm-harness-3.0.1-osx-arm64.tar.gz
-pdm-harness-3.0.1-osx-x64.tar.gz
+pdm-harness-3.1.0-win-x64.zip          one self-contained file, nothing to install
+pdm-harness-3.1.0-linux-x64.tar.gz
+pdm-harness-3.1.0-osx-arm64.tar.gz
+pdm-harness-3.1.0-osx-x64.tar.gz
 ```
 
 `pdm-harness` plays the core on a loopback port and tells you what your manager got wrong; section 11a below says what it is for and [`manager-harness.md`](manager-harness.md) is the whole of it. One version covers both halves on purpose - a tool and a guide out of one release cannot disagree about which contract they describe. On macOS and Linux, `chmod +x pdm-harness` after unpacking. (There used to be a different tool, `pdm-conformance`, which checked a manager against the contract it *served*. It went with that contract - see [`resource-manager-api.md`](resource-manager-api.md).)
@@ -93,12 +94,31 @@ A registration is a grant of authority to your code, so it is made by an adminis
 | **client credentials** | An app id and a secret, issued once. The secret is shown at issuance and never again. |
 | **granted scopes** | What you may call on the core API. Empty until somebody writes them down. |
 | **frame origin** | Where your frontend is served from, when an administrator wants PDM's own start page to mount it. Optional, admin-granted, and never given to a manager the deployment did not ship. |
+| **kind** | A **service** (a backend, the default) or an **app** (an application on people's devices, with no backend). It decides how you sign in - see below. |
 
 ### One secret, and what it is not
 
 The client secret authenticates **you to PDM** on `/core/v1`. PDM stores it as a one-way hash and cannot use it for anything else.
 
 There used to be a second, a signing key PDM proved itself to you with on every outbound call. PDM makes no outbound call. The key survives for exactly one purpose and only where an administrator mounts your frontend inside PDM's own window: PDM signs a short-lived token the **browser** carries to your origin, saying which user is looking at the page. If nobody frames your frontend, you never see it.
+
+### Signing in with a code
+
+Since core API 3.1 nobody has to copy a secret into your manager. Every client signs in the same way:
+
+```text
+1  POST /core/v1/device-authorizations          { resourceManagerId, deviceName } -> deviceCode, userCode
+2  show userCode                                "Open PDM and enter WDJB-MJHT"
+3  POST /core/v1/device-authorizations/redeem   { deviceCode }, every intervalSeconds, until 200
+4  keep what came back where secrets are kept
+```
+
+What comes back depends on your registration's **kind**, which the administrator chose:
+
+- **A service** - a backend of your own. An administrator types the code, and step 3 answers `kind: service` with your registration's `appId` and `appSecret`. From there you exchange them at `POST /core/v1/tokens/app` with a `userRef`, exactly as section 2 describes. Credentials an administrator issues in the panel still work the same way; the code only saves the copying.
+- **An app** - an application on people's phones or tablets, with no backend to keep a secret in. Each device signs in for itself: the person it will act for types the code, and step 3 answers `kind: device` with a `deviceId` and `deviceSecret` of its own. Exchange them at `POST /core/v1/tokens/device` as basic auth, with no `userRef` - the credential names its person. An app's registration has **no** client credentials, and `POST /v1/tokens/app` refuses it.
+
+The person approving sees your registration's name, the name you sent in step 1, the address the request came from and what the token would carry. A device can be signed out on PDM's Devices page, and its token stops on its next call. The answers to step 3 and what to do with each are in `core-api.v1.yaml` and [`core-api.md`](core-api.md) section 21.
 
 ---
 
@@ -145,6 +165,10 @@ The balance is on the answer to every batch, on `GET /core/v1/searches/{id}`, an
 ### Ending the walk
 
 `POST /core/v1/searches/{searchId}/complete` says the walk is over. It is the only thing that gives PDM a denominator - until then a scan honestly reports "found N so far" rather than a percentage against a number nobody knows.
+
+**Say how many you will not send.** Count the images PDM answered `needsContent` that you could not deliver (the file is gone, your service refuses it for good, your attempts are used up) and send the number as `undeliveredTotal` (3.1). Leave out the ones PDM answered `rejected`. Without it the search waits for them, up to `limits.ingestPartialSeconds` after this call; with it the search goes on as soon as no more than that number is owed.
+
+The result counts what was left out as `totalUncheckedImages`: these, and the files over `limits.maxImageBytes`. Show it beside the groups, because a result with a number there does not answer for the whole folder. A photograph answered `cached` whose embedding disappears before the scan reads it is not in it.
 
 ### Resuming, and what PDM cannot hand back
 
@@ -208,7 +232,7 @@ Nothing about that path is required. A manager whose frontend is opened somewher
 
 ## 10. Versioning
 
-`PDM-Core-Version` on every request says what you were built against; PDM answers with what it served. A minor is additive and is negotiated down to the older side. A **major** is refused rather than degraded, with both versions named - so a client written against an earlier major gets a diagnosis and not a mystery. This deployment serves 3.0; a client asking for 1.x or 2.x is answered `400 unsupported_core_version` naming both sides.
+`PDM-Core-Version` on every request says what you were built against; PDM answers with what it served. A minor is additive and is negotiated down to the older side. A **major** is refused rather than degraded, with both versions named - so a client written against an earlier major gets a diagnosis and not a mystery. This deployment serves 3.1; a client asking for 1.x or 2.x is answered `400 unsupported_core_version` naming both sides.
 
 The rules are [`version-compatibility.md`](version-compatibility.md), and every change is in [`contracts/CHANGELOG.md`](CHANGELOG.md), whose second column is written for an implementer who does nothing.
 
@@ -220,7 +244,8 @@ The rules are [`version-compatibility.md`](version-compatibility.md), and every 
 - Your walk declares `contentHash` or `etag`, so a second scan of an unchanged library uploads nothing.
 - Your walk is filtered by `formats` from `GET /core/v1/capabilities`, read per scan rather than compiled in.
 - You check the credit balance **before** opening an image, and you never send without one.
-- You call `complete` when the walk ends, including when it ends badly.
+- You call `complete` when the walk ends, including when it ends badly, and say how many images you will not send.
+- You show `totalUncheckedImages` beside a result.
 - If you offer a Continue button, a resumed walk uses the search's own `folderRef` and `accountRef` and whatever else you recorded against it - not the state of your screens today.
 - You report a deleted reference with `POST /core/v1/images/gone`.
 - Your secret is in a secret store, not in a file you commit.
@@ -228,13 +253,13 @@ The rules are [`version-compatibility.md`](version-compatibility.md), and every 
 
 ### 11a. And check it against something that answers back
 
-Every line above is a sequence you have to get right, and a sequence is a poor thing to check by reading. `pdm-harness` is a program that **plays the core**: it serves the caller's half of this contract on a loopback port, records what your manager sends, and says which of eighteen rules it broke and at which call.
+Every line above is a sequence you have to get right, and a sequence is a poor thing to check by reading. `pdm-harness` is a program that **plays the core**: it serves the caller's half of this contract on a loopback port, records what your manager sends, and says which of twenty-one rules it broke and at which call.
 
 ```text
 pdm-harness --ui
 ```
 
-It prints a root, an app id, a secret and a `userRef`. Point your manager's core API configuration at those, start a scan the way a person would, and watch the timeline. It ends by itself and exits 0, 1 or 2, so the same command fails a build.
+It prints a root, an app id, a secret and a `userRef`. Point your manager's core API configuration at those, start a scan the way a person would, and watch the timeline. An app runs it as `pdm-harness --clients app` and signs in with a code, which the harness approves itself. It ends by itself and exits 0, 1 or 2, so the same command fails a build.
 
 It does not merely watch. It answers a smaller deployment than any real one, so a hard-coded batch size is wrong in the first thirty seconds; it answers the first item of every batch `cached`, so a manager that sends the bytes anyway is seen doing it; and once, mid-scan, it cuts the event stream and withholds the credit balance from every answer - because a manager that waits to be told about a credit rather than reading the search waits for ever, and that is a defect nobody finds by reading their own code.
 

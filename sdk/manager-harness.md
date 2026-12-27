@@ -15,7 +15,9 @@ That is a harder thing to get right and a worse one to get wrong. **A manager th
 One process, and the whole of it is an HTTP server:
 
 ```text
-your manager  --- POST /v1/tokens/app ------------------->  pdm-harness
+your manager  --- POST /v1/device-authorizations -------->  pdm-harness   a code
+              --- POST .../device-authorizations/redeem -->   its credential
+              --- POST /v1/tokens/app | /device ------->
               --- GET  /v1/capabilities ----------------->
               --- POST /v1/searches -------------------->
               --- GET  /v1/stream (held open) ---------->
@@ -65,13 +67,14 @@ It prints what your manager needs and then listens:
     max image bytes 8388608
 ```
 
-Point your manager's core API configuration at that root, with those credentials, and start a scan the way a person would. The run ends by itself, four ways, and each is reported rather than inferred: the walk said it was over, nothing was heard for the stall window, the time limit was reached, or you stopped it.
+Point your manager's core API configuration at that root, with those credentials, and start a scan the way a person would. With `--clients app` the registration is an app's: no app id, secret or `userRef` is printed, and your app signs in with a code (section 5f). The run ends by itself, four ways, and each is reported rather than inferred: the walk said it was over, nothing was heard for the stall window, the time limit was reached, or you stopped it.
 
 **The defaults are deliberately mean.** Two credits and three items to a batch is a smaller deployment than any real one, and that is the point: a manager that reads `GET /v1/capabilities` and honours the credit balance behaves identically at three items and at five hundred, while a manager that hard-coded either is wrong here in the first thirty seconds instead of in somebody's library in six months.
 
 | Option | |
 | --- | --- |
 | `--url <address>` | where to listen. `http://127.0.0.1:0` binds a free port |
+| `--clients app` or `service` | what the registration is, as PDM's grant says. `service` without the option |
 | `--app-id`, `--app-secret`, `--user-ref` | the credentials to issue. The secret is minted per run unless you name one |
 | `--credits <n>` | images in flight at once |
 | `--items-per-batch <n>` | `maxItemsPerBatch` |
@@ -102,8 +105,11 @@ It is one listener rather than two. The manager calls `/v1` and nothing else exi
 
 | | |
 | --- | --- |
+| `signin.interval` | a code is polled no sooner than its interval, which each `slow_down` makes five seconds longer |
+| `signin.once` | a code is redeemed once, one sign-in is enough, and its credential is kept and exchanged again |
+| `signin.devicecode` | no `deviceCode` in an address, an `Authorization` header or the body of a token call, and no `userRef` to `/v1/tokens/device` |
 | `token.exchanged` | the credentials are exchanged before anything else is called |
-| `token.credentials` | as HTTP Basic, with the pair the registration was issued |
+| `token.credentials` | as HTTP Basic, with the pair the registration or the sign-in handed over |
 | `token.userref` | naming the `userRef` this registration was handed |
 | `token.presented` | and the minted bearer travels on every call afterwards |
 | `limits.read` | `GET /v1/capabilities` is read **before** the first declaration |
@@ -120,6 +126,8 @@ It is one listener rather than two. The manager calls `/v1` and nothing else exi
 | `stream.resync` | a subscriber that has to reconcile **reads**, rather than waiting to be told again |
 | `gone.performed` | a reported deletion had happened before it was reported |
 | `gone.shape` | a report carries references, in one call, within the batch size |
+
+The `complete` step shows the `undeliveredTotal` the manager stated, or `not stated`, and one below zero is answered `400 invalid_request`, as PDM answers it. No check is settled by the number.
 
 ### 5a. Three states, and the third is not a pass
 
@@ -157,9 +165,17 @@ That makes the drill a two-part thing you do rather than something the harness c
 
 ### 5e. The cached drill
 
-The harness answers the first item of every batch of several `cached`. It is entitled to - it is the core, and `cached` means "I already hold an embedding for this content version" - and it is the only way a single walk ever meets that answer at all.
+The harness answers the first item of every batch of several `cached`. It is entitled to - it is the core, and `cached` means "I already hold an embedding for this reference at this content version" - and it is the only way a single walk ever meets that answer at all.
 
 `cached` and `rejected` are opposite answers and neither wants bytes: the first means the image is already in the search and finished, the second that it is not in the search at all. A manager that sends anyway has thrown the repeat-scan cache away, which in a library nothing has changed in is every transfer in the scan.
+
+### 5f. Signing in with a code
+
+The harness serves `POST /v1/device-authorizations`, its `/redeem` and `POST /v1/tokens/device`, and there is nobody to type the code, so it approves the code itself. The first poll is answered `authorization_pending`, the next timely one `slow_down` once, on purpose, and the poll that waited the longer interval is approved: without that `slow_down` the added five seconds could never be seen. With `--clients app` the credential is a device's and `POST /v1/tokens/app` answers `403 forbidden`; without it the credential is the printed app id and secret, as PDM hands a service its own.
+
+A poll up to 250 ms sooner than the interval is on time, so a client on a timer of exactly that length does not fail by a few milliseconds. `signin.once` fails on a second code asked for or redeemed after a credential was handed over; a new code after one that expired or was refused is not a second sign-in. A device code or device secret sent where it does not belong is replaced by `[concealed]` in the transcript, percent-encoded or not, so the report, the console and the page never carry it.
+
+`signin.once` passes on the second token exchanged from one credential, so a run with one exchange leaves it at `-`. `access_denied` and `429` are not served: a harness has nobody to refuse a code.
 
 ## 6. What it will not become
 
@@ -186,7 +202,9 @@ The local arm is the one whose result means the most. That manager consumes no S
 
 ## 8. What is deliberately not checked
 
+- **Where the harness answers differently from PDM.** In the app mode every Basic pair sent to `/v1/tokens/app` is answered `403`, while PDM answers `401` to an unknown pair and `403` only to a real one left over, and `/v1/tokens/device` ignores `scopes`.
 - **A response's shape against the document's schemas.** There are no responses to check: a manager serves PDM nothing. Where a *request* is malformed the harness refuses it the way PDM would, which is the same fact from the only side it still has.
+- **A device code in any other body.** The bodies of the calls other than the redeem and the two token calls are not scanned for a device code, though it is still taken out wherever the harness writes it down.
 - **Anything about a result.** No grouping is computed here, so there is nothing to page through and nothing a manager could get wrong about it that this program could see.
 - **Rate limiting.** The contract has an allowance per caller and per user; a harness that enforced one would be failing managers for a number a deployment chooses, on a machine where the number is invented.
 - **A manager's own frontend.** `/workspace` is the SDK's shape rather than the published contract, so a manager written in Go has no such surface and a check of it would only ever pass for ours.

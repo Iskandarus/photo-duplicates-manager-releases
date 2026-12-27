@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: PDM Core API
-  version: 3.0.0
+  version: 3.1.0
   summary: >-
     What a resource manager's backend calls on Photo Duplicates Manager to drive the engine, to
     feed it the images its own walk found, and to be told where the work stands.
@@ -34,6 +34,14 @@ info:
     1. **A resource manager's backend.** It holds the client credentials issued at registration,
        exchanges them for an app token, and is the one correspondent its own frontend has. Four of
        them are built in this repository and none of them is special.
+
+       Since 3.1 **every client signs in the same way**: it asks for a code, shows it, somebody
+       approves the code in PDM, and the client receives its credentials (the `Devices`
+       operations). What it receives follows its registration's kind. A **service** - a backend -
+       is approved by an administrator and receives the registration's app id and secret. An
+       **app** - an application on people's devices, with no backend to keep a secret in - has no
+       client credentials at all: each device is approved by the person it will act for and
+       receives a credential of its own, which it exchanges at `POST /v1/tokens/device`.
     2. **The MCP server**, a standalone project that reaches the engine only through this
        API.
 
@@ -102,7 +110,13 @@ tags:
     description: Import of a previously exported result.
   - name: Tokens
     description: >-
-      Credential exchange. One operation: a backend's client credentials for an app token.
+      Credential exchange: a backend's client credentials, or a device's own, for an app token.
+  - name: Devices
+    description: >-
+      A client signing in with a code a person approves in PDM - the device authorization grant of
+      RFC 8628, in this document's wire conventions, for every client: "device" is RFC 8628's word
+      for whatever asks. Both operations are anonymous, because a client that is signing in has
+      nothing to present yet.
   - name: Stream
     description: >-
       The direction PDM speaks. A backend holds one connection open and is told what happened to
@@ -635,7 +649,8 @@ paths:
         key.** The hash is taken as the bytes pass and closed only once the declared length has
         arrived. Where the declaration named a `sizeBytes` or a `contentHash`, both are
         checked here and a disagreement is `400 content_mismatch`: the image fails, the credit comes
-        back, and the caller may re-read and send it again.
+        back, and the caller may re-read and send it again unless the walk is closed and nothing
+        else is owed.
 
         **Resumable, and resume is the exception rather than the shape.** An ordinary send carries
         no `Content-Range` and is one request; a caller that would rather not think about any of
@@ -728,7 +743,8 @@ paths:
             `conflict` when the item's decision was `cached` or `rejected`. PDM did not ask for
             these bytes, and accepting them quietly would make the answer it gave meaningless.
 
-            `search_not_ingesting` when the search has ended.
+            `search_not_ingesting` when the search has ended, when its walk was closed as failed, or
+            when its walk is closed and nothing is owed any more.
           headers:
             Range:
               description: '`bytes=0-<last>`, on `content_mismatch` only.'
@@ -747,7 +763,8 @@ paths:
         '429':
           description: >-
             `ingest_credit_exhausted` when the caller has no credit for this search, and
-            `rate_limited` when it has run into its ordinary allowance. They are kept apart because
+            `rate_limited` when it has run into the allowance uploads have of their own, which is
+            apart from `limits.requestsPerMinute`. They are kept apart because
             the remedies differ: wait for a credit on the stream, or wait `Retry-After` seconds.
           headers:
             Retry-After:
@@ -783,6 +800,12 @@ paths:
         Idempotent. A second call with the same outcome answers `200` and changes nothing; with a
         different one it is `409 conflict`, because a walk that completed and later claims to have
         failed is two statements about one fact.
+
+        **Say how many photographs you will not send.** An image PDM answered `needsContent` and
+        does not hold is owed, and a search waits for what is owed: up to
+        `limits.ingestPartialSeconds` after this call. `undeliveredTotal` ends that wait. Once no
+        more than that number is owed, PDM gives those up, counts them in
+        `Result.totalUncheckedImages`, and the search goes on without them.
       parameters:
         - $ref: '#/components/parameters/SearchId'
         - $ref: '#/components/parameters/CoreVersion'
@@ -847,7 +870,7 @@ paths:
         - name: folderRef
           in: query
           required: false
-          description: Narrow to the result for one scanned folder.
+          description: 'Narrow to the results that answer this `folderRef`: that of a scanned folder, and an import that answers the same value.'
           schema:
             $ref: '#/components/schemas/Ref'
         - $ref: '#/components/parameters/Page'
@@ -920,12 +943,6 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
-        '409':
-          description: '`conflict`. A search is currently writing to this result.'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
         '429':
           $ref: '#/components/responses/RateLimited'
 
@@ -1340,8 +1357,195 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '403':
           description: >-
-            `forbidden`. The registration is disabled or revoked, or a requested scope was never
-            granted.
+            `forbidden`. The registration is disabled or revoked, a requested scope was never
+            granted, or the registration is an app - whose devices hold credentials of their own and
+            which has no client credentials, including any issued before it became one.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/tokens/device:
+    post:
+      operationId: exchangeDeviceCredentials
+      tags: [Tokens]
+      summary: A device's own credential, exchanged for an app token.
+      description: |
+        For a device that signed in with a code and holds the credential
+        `POST /v1/device-authorizations/redeem` handed it once. What comes back is the app token
+        `POST /v1/tokens/app` mints, acting for the person who approved the device and narrowed by
+        their permissions, and it names the device: signing the device out in PDM stops the token
+        on its next call rather than at its expiry.
+
+        No `userRef`. The credential names its user, and a device never learns who that is.
+      security:
+        - deviceCredentials: []
+      parameters:
+        - $ref: '#/components/parameters/CoreVersion'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceTokenRequest'
+      responses:
+        '200':
+          description: An access token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: >-
+            `unauthenticated`. An unknown device, a wrong secret, a device somebody signed out, or a
+            registration that was removed and made again - one answer for all four, because the
+            remedy is the same: sign in again.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: >-
+            `forbidden`. The registration is disabled, is no longer an app, is not available to this
+            user, or a requested scope was never granted. Each can be undone by an administrator, and
+            the same credential works again when it is.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  # ---------------------------------------------------------------------------
+  # Devices
+  # ---------------------------------------------------------------------------
+
+  /v1/device-authorizations:
+    post:
+      operationId: startDeviceAuthorization
+      tags: [Devices]
+      summary: A code for a client to show, so a person can approve it in PDM.
+      description: |
+        The first half of signing in, and the same for every client. It names the resource manager
+        it is and what it calls itself, and gets two codes back: `userCode`, which it shows, and
+        `deviceCode`, which it keeps and polls `POST /v1/device-authorizations/redeem` with.
+
+        Somebody signed in to PDM types `userCode` on PDM's Devices page, sees what is asking, from
+        where, and what it would be able to do, and allows or refuses it. For a device of an app that
+        is the person it will act for; for a service it is an administrator, because a service acts
+        for every user of its registration. Where this deployment has such a page a browser can
+        reach, `verificationUri` says where and `verificationUriComplete` is the same page with the
+        code filled in; on a desktop there is none, and the client tells the person to open PDM on
+        their computer.
+
+        The codes live in PDM's memory only - a restart forgets them and the client starts again.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CoreVersion'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceAuthorizationRequest'
+      responses:
+        '200':
+          description: The two codes, and how long and how often.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceAuthorization'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: >-
+            `not_found`. No enabled registration here has that id: none is registered, or it is
+            switched off. One answer for both, so a stranger learns nothing the catalogue does not
+            already say.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: >-
+            `rate_limited`. Too many calls from this address, or too many codes already waiting -
+            overall or for this address. Honour `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /v1/device-authorizations/redeem:
+    post:
+      operationId: redeemDeviceAuthorization
+      tags: [Devices]
+      summary: Polled by the client; its credentials once somebody approved the code.
+      description: |
+        The second half. The client polls with `deviceCode` no more often than `intervalSeconds`,
+        and the answer is one of five:
+
+        | Answer | Means | Then |
+        | --- | --- | --- |
+        | `200` | approved | store the credentials by their `kind`; the code is over |
+        | `400 authorization_pending` | nobody has decided yet | poll again after the interval |
+        | `400 slow_down` | polled too soon | add five seconds to the interval, for good |
+        | `403 access_denied` | somebody refused it | stop; start again only if asked to |
+        | `400 expired_token` | expired, already redeemed, or never issued | start again |
+
+        What `200` carries follows the registration's kind. A device of an app gets
+        `kind: device` - a credential of its own for one person, for `POST /v1/tokens/device`. A
+        service gets `kind: service` - the registration's app id and a new secret, for
+        `POST /v1/tokens/app`; a secret it held before keeps working until
+        `previousSecretAcceptedUntil`, so a reinstall does not stop the running copy at once.
+
+        Either is handed over **exactly once**. PDM keeps only a hash of a secret, so a client that
+        loses it signs in again.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CoreVersion'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceCodeRequest'
+      responses:
+        '200':
+          description: The client's credentials, by the registration's kind.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/DeviceCredential'
+                  - $ref: '#/components/schemas/ServiceCredential'
+                discriminator:
+                  propertyName: kind
+                  mapping:
+                    device: '#/components/schemas/DeviceCredential'
+                    service: '#/components/schemas/ServiceCredential'
+        '400':
+          description: >-
+            `authorization_pending`, `slow_down` or `expired_token`, as the table above says, or
+            `invalid_request`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: >-
+            `access_denied`. Somebody refused the code, or the registration was switched off,
+            removed or changed kind between the approval and this call.
           content:
             application/problem+json:
               schema:
@@ -1568,14 +1772,16 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        Minted by `POST /v1/tokens/app` for a backend caller: a resource manager's own service, or
-        the MCP server. **It is the only credential class 2.0 has.** 1.x defined two more - a
+        Minted by `POST /v1/tokens/app` for a backend caller - a resource manager's own service, or
+        the MCP server - and since 3.1 by `POST /v1/tokens/device` for a device holding its own
+        credential. **It is the only credential class 2.0 has.** 1.x defined two more - a
         capability token for a workspace in a frame and a media token for `img src` - and 2.0
         removes them with the operations that minted them and the operations they were minted for.
 
         Claims: `iss` (`pdm`), `aud` (`pdm-core`), `sub` (the internal user id), `reg` (the
         registration id), `rmid` (the `resourceManagerId` or ids it may act for), `scope`
-        (space-delimited, already narrowed by the user's permissions), `iat`, `exp`, `jti`.
+        (space-delimited, already narrowed by the user's permissions), `iat`, `exp`, `jti`, and
+        `dev` (the device) when it was minted from a device's credential.
 
         An app token acts for exactly one user and is narrowed by that user's permissions. It is not
         an administrative credential, and there is no operation in this document that only an app
@@ -1585,9 +1791,18 @@ components:
       type: http
       scheme: basic
       description: >-
-        The app id and secret issued at registration, for the client-credentials exchange
-        only. The secret is stored hashed, revealed exactly once, and never appears in any response
-        in this document.
+        The app id and secret of a service's registration, for the client-credentials exchange
+        only - issued in PDM's admin panel, or handed to the service by
+        `POST /v1/device-authorizations/redeem` once an administrator approved its code. The secret
+        is stored hashed and revealed exactly once. An app's registration has none.
+
+    deviceCredentials:
+      type: http
+      scheme: basic
+      description: >-
+        A device's id and secret, handed to it once by `POST /v1/device-authorizations/redeem`, for
+        `POST /v1/tokens/device` only. The secret is stored hashed, and signing the device out in
+        PDM withdraws it.
 
   parameters:
 
@@ -2126,7 +2341,9 @@ components:
         requestsPerMinute:
           type: integer
           minimum: 1
-          description: Rate limit for this caller, per registration and per user.
+          description: >-
+            Rate limit for this caller, per registration and per user. Uploads of image bytes are not
+            counted in it: they have an allowance of their own, and what paces them is the credits.
         maxConcurrentStreams:
           type: integer
           minimum: 1
@@ -2461,6 +2678,11 @@ components:
           $ref: '#/components/schemas/ResourceManagerId'
         folderRef:
           $ref: '#/components/schemas/Ref'
+          description: >-
+            The folder of the scan, as the resource manager declared it. For a result whose `origin`
+            is `import` it names no folder to scan: it is the label where that is a `Ref` already,
+            and otherwise `import~` and a hash of the label, the same for the same label. Show
+            `displayLabel` instead.
         displayLabel:
           type: string
           maxLength: 256
@@ -2507,6 +2729,19 @@ components:
             something a person can do; a damaged file has nothing to convert, and telling somebody to
             convert one sends them to fix nothing. `GET /v1/capabilities` lists what can be decoded,
             as `formats`.
+        totalUncheckedImages:
+          type: integer
+          minimum: 0
+          description: >-
+            Photographs this scan did not compare although the file may be fine: they are over
+            `limits.maxImageBytes`, or their usable bytes never came. Each is counted once, and none
+            of them is in `totalBrokenImages` or `totalUnsupportedImages`.
+
+
+            PDM counts them itself and never adds up what a manager stated. Zero for an imported
+            result and for one saved before this field existed, where it means nobody counted. A
+            result with a number here is not an answer about the whole folder, so say it beside the
+            groups.
         threshold:
           type: number
           format: float
@@ -2523,7 +2758,9 @@ components:
         origin:
           type: string
           enum: [search, import]
-          description: Whether this result was computed here or imported from an export document.
+          description: >-
+            Whether this result was computed here or imported from an export document. A result saved
+            before PDM stored the reference of a scanned folder reads as `import` too.
       # `connectionState` was here in 1.x, saying whether the images could currently be loaded:
       # connected, disconnected, or produced by a different linked account. PDM cannot answer any of
       # the three now - the first two needed a call to the resource manager and the third needed the
@@ -3109,6 +3346,23 @@ components:
           description: >-
             Why the walk failed, for the user. Shown, so write it for one; never contains a
             credential or a path on anybody's machine.
+        undeliveredTotal:
+          type: [integer, 'null']
+          minimum: 0
+          description: |
+            Of the images PDM answered `needsContent` and does not hold, how many you will not
+            send: a source that refused the file for good, a file deleted after the walk saw it, an
+            upload whose attempts are used up. Leave out the ones PDM answered `rejected`; it knows
+            about those.
+
+            **It ends a wait and is not a count anybody is shown.** While more images are owed than
+            this, PDM goes on waiting, because some of them may still be on their way; once no more
+            than this many are owed, it gives them up. A number that is too high is not an error,
+            and an upload that is running when it arrives is still taken.
+
+            Absent or null means you did not say, and what is owed is waited for as before.
+            Below zero is `400 invalid_request`, and the walk stays open. It is not read with
+            `outcome: "failed"`, and on a repeated call the first statement stands.
 
     # -- images ---------------------------------------------------------------
 
@@ -3185,6 +3439,9 @@ components:
           $ref: '#/components/schemas/ResourceManagerId'
         folderRef:
           $ref: '#/components/schemas/Ref'
+          description: >-
+            The `folderRef` the imported result would answer, which names no folder to scan - see
+            `Result.folderRef`.
         displayLabel:
           type: string
           maxLength: 256
@@ -3266,6 +3523,138 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ResourceManagerId'
+
+    DeviceTokenRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        scopes:
+          type: array
+          description: >-
+            Subset of the granted scopes to ask for. Omitted means all of them. Asking for one that
+            was never granted is `forbidden`, not a silent narrowing.
+          items:
+            $ref: '#/components/schemas/Scope'
+
+    # -- devices --------------------------------------------------------------
+
+    DeviceAuthorizationRequest:
+      type: object
+      required: [resourceManagerId, deviceName]
+      additionalProperties: false
+      properties:
+        resourceManagerId:
+          $ref: '#/components/schemas/ResourceManagerId'
+        deviceName:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: >-
+            What the device calls itself, as the person approving it reads it - `Pixel 8`,
+            `Anna's tablet`. Whitespace is collapsed and a control character is refused. It names
+            and never identifies; the credential does.
+
+    DeviceAuthorization:
+      type: object
+      required: [deviceCode, userCode, expiresInSeconds, intervalSeconds]
+      additionalProperties: false
+      properties:
+        deviceCode:
+          type: string
+          minLength: 43
+          maxLength: 43
+          description: >-
+            The device's half. Kept by the device, sent only to
+            `POST /v1/device-authorizations/redeem`, and never shown to anybody.
+        userCode:
+          type: string
+          pattern: '^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$'
+          description: >-
+            The half a person types into PDM. Twenty consonants, so no code spells a word and none of
+            I, L, O or U is mistaken for a digit. PDM forgives case and the dash when it is typed.
+          examples:
+            - WDJB-MJHT
+        verificationUri:
+          type: [string, 'null']
+          format: uri
+          description: >-
+            The page to type it on, when this deployment has one a browser can reach. Null on a
+            desktop, whose page is on the machine it runs on.
+        verificationUriComplete:
+          type: [string, 'null']
+          format: uri
+          description: The same page with the code filled in, for a link or a QR code.
+        expiresInSeconds:
+          type: integer
+          minimum: 1
+        intervalSeconds:
+          type: integer
+          minimum: 1
+          description: How often the device may poll. `slow_down` makes it five seconds longer.
+
+    DeviceCodeRequest:
+      type: object
+      required: [deviceCode]
+      additionalProperties: false
+      properties:
+        deviceCode:
+          type: string
+          minLength: 1
+          maxLength: 43
+
+    DeviceCredential:
+      type: object
+      required: [kind, deviceId, deviceSecret, resourceManagerId, deviceName]
+      additionalProperties: false
+      description: >-
+        A device's own, for one person. Handed over exactly once. Present `deviceId` and
+        `deviceSecret` as basic auth to `POST /v1/tokens/device`, and keep them where the platform
+        keeps secrets.
+      properties:
+        kind:
+          type: string
+          const: device
+        deviceId:
+          type: string
+          minLength: 32
+          maxLength: 32
+          pattern: '^[0-9a-f]+$'
+        deviceSecret:
+          type: string
+          minLength: 43
+          maxLength: 43
+        resourceManagerId:
+          $ref: '#/components/schemas/ResourceManagerId'
+        deviceName:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: What PDM calls the device, after collapsing whitespace.
+
+    ServiceCredential:
+      type: object
+      required: [kind, appId, appSecret, resourceManagerId]
+      additionalProperties: false
+      description: >-
+        A service's registration credentials, for every user of it. Handed over exactly once.
+        Present `appId` and `appSecret` as basic auth to `POST /v1/tokens/app`, with the `userRef` of
+        the user each token acts for.
+      properties:
+        kind:
+          type: string
+          const: service
+        appId:
+          type: string
+          minLength: 1
+        appSecret:
+          type: string
+          minLength: 1
+        resourceManagerId:
+          $ref: '#/components/schemas/ResourceManagerId'
+        previousSecretAcceptedUntil:
+          type: [string, 'null']
+          format: date-time
+          description: When a secret issued before this one stops working, or null when there was none.
 
     # -- errors ---------------------------------------------------------------
 
@@ -3457,6 +3846,10 @@ components:
         | `payload_too_large` | 413 | Batch, image or document over the declared limit. |
         | `rate_limited` | 429 | Back off, honour `Retry-After`. |
         | `ingest_credit_exhausted` | 429 | No credit for this upload. Wait for one, do not retry on a timer. |
+        | `authorization_pending` | 400 | Nobody has approved this client's code yet. Poll again after the interval. |
+        | `slow_down` | 400 | The client polled too soon. Add five seconds to the interval, for good. |
+        | `expired_token` | 400 | The client's code expired, was redeemed, or was never issued. Start again. |
+        | `access_denied` | 403 | Somebody refused this client's sign-in. |
         | `internal_error` | 500 | Anything else on PDM's side. |
 
         Pairs are kept apart where each leads a client somewhere different. `insufficient_scope`
@@ -3499,6 +3892,10 @@ components:
         - payload_too_large
         - rate_limited
         - ingest_credit_exhausted
+        - authorization_pending
+        - slow_down
+        - expired_token
+        - access_denied
         - internal_error
 
     Problem:

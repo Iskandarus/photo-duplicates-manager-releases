@@ -215,7 +215,7 @@ Everything else degrades. There is no fourth case, and adding one later is a pol
 
 ### 5.5 Degradation must be observable
 
-Every fallback the core takes because of a version gap is logged once per registration per boot, naming the negotiated minor and the feature lost, and counted for the bug report bundle (#175). Silent degradation is how "the app got slow after the update" becomes unanswerable. The thumbnail fallback in #142 section 8 already carries this requirement for the same reason; this generalises it.
+Every fallback the core takes because of a version gap is logged once per registration per boot, naming the negotiated minor and the feature lost. A count of them in the bug report bundle is not built. Silent degradation is how "the app got slow after the update" becomes unanswerable. The thumbnail fallback in #142 section 8 already carries this requirement for the same reason; this generalises it.
 
 ---
 
@@ -268,7 +268,7 @@ Not because per-service updates are impossible, but because the moment any two o
 
 The consequence is worth stating plainly, because it removes a whole row from #174's list of situations: **"the app updated and a built-in manager stayed old" is not a situation.** The only version skew a desktop install can have is against a **third-party** manager, which is not in the payload and never was - which is precisely the case negotiation exists for.
 
-The files that enforce this are already the ones CLAUDE.md names together: `build-desktop.ps1` `$Services` and `backend.rs` `ServiceSpec` must list the same set, and the bundle is one artifact per platform.
+The files that enforce this are already the ones the deploy checklist names together: `build-desktop.ps1` `$Services` and `backend.rs` `ServiceSpec` must list the same set, and the bundle is one artifact per platform.
 
 ### 7.2 A mixed install must be caught, not tolerated
 
@@ -282,7 +282,7 @@ Negotiation cannot catch an interrupted update, a partially restored backup or a
 
 This failure has already happened once: `v0.2.0` and `v0.2.1` shipped without a `latest.json`, and the in-app updater answered "could not fetch a valid release JSON" - the whole story is in `auto-update.md`.
 
-Today `make-latest-json.ps1:138` *warns* when a platform's `.sig` is absent and uploads the incomplete manifest anyway. Mid-race on Codemagic that is correct - the last platform to finish completes the manifest. From a deterministic caller it is not: it means that platform silently stops receiving updates, which from the user's side is indistinguishable from "no update available".
+Today `make-latest-json.ps1` *warns* when a platform's `.sig` is absent and uploads the incomplete manifest anyway. Mid-race on Codemagic that is correct - the last platform to finish completes the manifest. From a deterministic caller it is not: it means that platform silently stops receiving updates, which from the user's side is indistinguishable from "no update available".
 
 Policy:
 
@@ -342,7 +342,7 @@ A rolling upgrade produces a mixed set for at least a few minutes, so it has to 
 | `GET /v1/capabilities` | `coreVersion`, `oldestSupportedVersion` and `deprecations[]`, so a client can display the window instead of discovering it as a 400 | #177 |
 | Every service | A build stamp on the endpoint the facade already polls (7.2) | #168 |
 | Each mounted internal frontend | The `@pdm/frontend-shared` version it bundled, against the host's, and what is negotiated between them | #247 exposes it; #249 decides what the host does with it |
-| The bug report bundle | The whole table above, because the first question on any report is which versions were involved | #175, #116 |
+| The bug report bundle | The whole table above, because the first question on any report is which versions were involved | not built: the bundle holds the app version, the system and the logs |
 
 `oldestSupportedVersion` is new in this document and has been added to [`core-api.v1.yaml`](core-api.v1.yaml). It is folded into 1.0 rather than introduced as 1.1, because nothing is implemented yet and 1.0 is not published to anyone.
 

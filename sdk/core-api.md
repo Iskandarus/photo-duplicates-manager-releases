@@ -90,6 +90,9 @@ This is the single enforcement point for the grant model in #145. Authority for 
 | Token | Minted by | Held by | Scoped to |
 | --- | --- | --- | --- |
 | app | `POST /v1/tokens/app`, with the app id and secret from the registration | a resource manager's backend, the MCP server | (user, registration) |
+| app, naming a device | `POST /v1/tokens/device`, with the credential a device was issued when a person approved its code (3.1) | a device of a registration that is an app | (user, registration, device) |
+
+The second row is the same token class, not a second one: the same claims, the same narrowing, the same grant stamp, plus a `dev` claim that makes it stop when the device is signed out. Section 21 is how every client comes to hold its credentials, a service's app id and secret included.
 
 1.x had three. A **capability** token was minted with the user's own session and attached by a first-party shell to calls it brokered for a frame; a **media** token was the narrow, read-only thing that frame itself held so it could put real URLs in `img src`. Both were sound, and neither ever had a caller: there is no shell, and a manager's frontend has one correspondent, its own backend (#217). #253 kept them with a stated trigger - "re-read when #160 ships or at the next major of this API, whichever comes first" - and 2.0 is that trigger firing. What replaced them is not a smaller credential but a different topology: the browser talks to the manager, the manager talks to PDM, and nothing in the browser ever holds anything of PDM's.
 
@@ -140,7 +143,9 @@ Two things make it the right one here. Ids are unguessable by construction (see 
 
 ### Rate limiting
 
-Per registration and per user, both. Per registration alone lets one user exhaust a manager's whole allowance for everybody; per user alone lets a chatty caller starve the rest of the app. `GET /v1/capabilities` reports the limit so a client can pace itself instead of discovering it as 429s.
+Per registration and per user, both. Per registration alone lets one user exhaust a manager's whole allowance for everybody; per user alone lets a chatty caller starve the rest of the app. `GET /v1/capabilities` reports the per-user limit (`limits.requestsPerMinute`) so a client can pace itself instead of discovering it as 429s. The defaults are 600 a minute per user (`CoreApi:RequestsPerMinute`) and 6000 per registration (`CoreApi:RegistrationRequestsPerMinute`); the token exchange has no user yet and is held to 600 a minute per address.
+
+Uploads of image bytes (`PUT /v1/searches/{searchId}/items/{imageRef}/content`, probes included) spend an allowance of their own and never the ordinary one: 6000 a minute per user (`CoreApi:UploadsPerMinute`) and 60000 per registration (`CoreApi:RegistrationUploadsPerMinute`). A scan sends one upload per photograph, so with a single allowance a scan of small photographs spent it within ten seconds, and charging uploads to the registration's ordinary allowance would let one person's scan refuse everybody's reads. These two limits are not reported in capabilities: they are a bound and not a pace, and what paces uploads is the credits (section 9). A scan fast enough to reach one is told `rate_limited` and waits.
 
 Ingest has a second, separate mechanism on top, and the two are not the same thing. A rate limit is about how often a caller may call; a **credit** is about how much of somebody's photograph library PDM is willing to be holding at once (section 9). A caller can be well within its rate limit and still have no credit, and the remedies differ - wait `Retry-After` seconds, or wait to be told there is room - which is why they answer with different codes.
 
@@ -214,7 +219,7 @@ It carried `CacheConcurrency` beside them until #326, and that one is worth a se
 
 `threshold` is the one search parameter a user actually chooses, so it is the one the API accepts.
 
-**It is a cosine similarity, not a distance** (#298). The engine calls two images a pair when `similarity >= threshold`, and it always has; the document described the same field as "distance below which two images are considered duplicates" from #166 until 2.0, with a default of `0.03`. Nothing implemented that description, so it cost nothing for as long as the only caller was the app host's own start page, which sent `0.97` of its own. When the app host stopped starting scans (#251) and each manager's frontend started (#248, #250), that frontend implemented the field as written and sent one to twenty percent - and every scan came back as one group holding every photograph, because `0.03` is below the similarity of any two photographs whatsoever. The lesson is narrower than "read the document": a range check is not a unit check, and `0 <= x <= 1` was the only thing four separate gates asked. What catches it now is a grouping test with two vectors of a known similarity, which fails if the comparison and the default ever mean opposite things again.
+**It is a cosine similarity, not a distance** (#298). The engine calls two images a pair when `similarity >= threshold`, and at a threshold of 1 also when their vectors are identical, because the product of a unit vector with itself, summed in float, can fall just short of 1. It was never a distance, yet the document described the same field as "distance below which two images are considered duplicates" from #166 until 2.0, with a default of `0.03`. Nothing implemented that description, so it cost nothing for as long as the only caller was the app host's own start page, which sent `0.97` of its own. When the app host stopped starting scans (#251) and each manager's frontend started (#248, #250), that frontend implemented the field as written and sent one to twenty percent - and every scan came back as one group holding every photograph, because `0.03` is below the similarity of any two photographs whatsoever. The lesson is narrower than "read the document": a range check is not a unit check, and `0 <= x <= 1` was the only thing four separate gates asked. What catches it now is a grouping test with two vectors of a known similarity, which fails if the comparison and the default ever mean opposite things again.
 
 Two parameters left at 2.0 for a different reason: they were instructions to a walk PDM no longer performs. `recursive` asked how deep to go, which is now the caller's own decision and needs nobody's permission. `cacheFolderRef` asked PDM to compute embeddings over a wider folder than the one being searched, so that a later search inside it would be nearly free - a good feature, expressed in units PDM does not have. **PDM has no concept of a directory and never had** (#163): handed a stream of items, it could not tell which were inside the narrower folder. The caller can, so the same feature is `cacheOnly` on a declared item - embed it and keep the embedding, leave it out of this result.
 
@@ -248,7 +253,9 @@ Beside it, `itemsPerSecond`: how many images a second are being processed right 
 
 `percent` is **the whole search and not the running stage**. That is a correction rather than a choice: it used to be `processedItems` over `totalItems`, and those are whichever stage's own counters, so the bar filled to the end during embedding and started again from nothing when comparing began.
 
-What ends the walk moved with the direction and nothing else about this changed. In 1.x PDM pulled batches and read `isLast` off one of them; at 2.0 the caller calls `POST /v1/searches/{searchId}/complete`. Both are an explicit end of stream and neither is "the items stopped arriving", for the same reason: PDM cannot tell a finished walk from a slow one, and guessing either way is wrong. A caller that dies mid-walk leaves the search to be found `interrupted` by the cleanup that already exists, which is the honest outcome; a caller that knows it cannot finish says so with `outcome: "failed"` and the search fails with its detail.
+What ends the walk moved with the direction and nothing else about this changed. In 1.x PDM pulled batches and read `isLast` off one of them; at 2.0 the caller calls `POST /v1/searches/{searchId}/complete`. Both are an explicit end of stream and neither is "the items stopped arriving", for the same reason: PDM cannot tell a finished walk from a slow one, and guessing either way is wrong. A caller that dies mid-walk leaves the search running until the API is next started, whose reconciliation marks it `interrupted`, which is the honest outcome; a caller that knows it cannot finish says so with `outcome: "failed"` and the search fails with its detail.
+
+An ended walk may still be owed bytes it asked for, and the search waits for them. Since 3.1 `complete` can say how many of them will not come, which ends that wait (section 9).
 
 `stage` carries a stable machine `key` plus an English `label`, and so does the live progress the stream pushes - both come from `StageNames`, so a caller following a search over the channel and one polling this API localise it the same way. The label is display text PDM never translates; the key is what a client branches on. Minors may add stage keys, so a client renders an unknown key from `label` rather than failing. Any new stage still has to be added to `PDM.Application/Dictionaries/StageNames.cs` and shown as its own stage on the frontend.
 
@@ -309,7 +316,7 @@ Two fields were declared for this from 1.0 and neither was ever filled: `totalBr
 
 The first is **one fact noticed at either of two moments**, and deliberately one code. A declared `mimeType` this deployment cannot decode is refused before any bytes move (section 9), and a file that declared nothing - or `application/octet-stream`, which is what a filesystem hands its manager for anything it does not recognise - is fetched, read and found to name no container PDM carries. It would be a poor API that called one thing two names depending on when it was noticed.
 
-**A transfer that never arrived is neither.** That is a transport problem, the file at the source is probably fine, and it stays where it was: in `notices` on the search, as `content_never_arrived`, `upload_abandoned` or `content_mismatch`. Reporting it as a damaged photograph would send somebody looking for a file that is not broken.
+**A transfer that never arrived is neither.** That is a transport problem and the file at the source is probably fine, so reporting it as a damaged photograph would send somebody looking for a file that is not broken. It is in `notices` on the search, as `content_never_arrived`, `upload_abandoned` or `content_mismatch`, and since 3.1 the result counts it too, in `totalUncheckedImages` (below).
 
 **The counts are the whole scan and the list is bounded.** `totalBrokenImages` counts every file the scan could not read; `brokenImages` carries at most a couple of hundred of them. Fewer entries than the count is the bound and not a contradiction. The list exists so somebody can act on the files, and past a few hundred nobody acts file by file - they act on the pattern, which the two counts carry in full.
 
@@ -319,6 +326,14 @@ An entry is a `ResultImage` with almost nothing in it, which is honest rather th
 The list is on the **first page only**, because these belong to the result rather than to any group. A result of a thousand groups is many pages, and repeating the list on each of them would be the whole list answered again per screenful.
 
 An **imported result reports zero**, having scanned nothing.
+
+### The photographs a scan did not compare (3.1)
+
+`totalUncheckedImages` on a result counts the photographs the scan left out although the file may be fine: they are over `limits.maxImageBytes`, or their usable bytes never came. Each is counted once, and none of them is in `totalBrokenImages` or `totalUnsupportedImages`. A result with a number there does not answer for the whole folder, so say it beside the groups.
+
+PDM counts them itself, from what became of each declared item, and never adds up what a manager stated. It is zero for an imported result and for one saved before the field existed, where it means nobody counted.
+
+Known limit: a photograph answered as `cached` whose embedding disappears before the scan reads it is not counted.
 
 ### Deleting a result is not deleting photos
 
@@ -334,7 +349,7 @@ Three operations, and they are the whole of what #254 reversed.
 | --- | --- |
 | `POST /v1/searches/{searchId}/items` | a batch of what the walk found; answered per item with `cached`, `needsContent` or `rejected` |
 | `PUT /v1/searches/{searchId}/items/{imageRef}/content` | the bytes of one image |
-| `POST /v1/searches/{searchId}/complete` | the walk is over, or could not finish |
+| `POST /v1/searches/{searchId}/complete` | the walk is over, or could not finish; how many asked-for images will not be sent (3.1) |
 
 `POST /v1/searches` still opens the search - it mints the `searchId` the three above name - and it no longer starts anything. In 1.x it answered 202 and PDM went and enumerated the folder itself.
 
@@ -372,7 +387,15 @@ What the list actually gained at 2.2 is the point of the issue: **HEIC and HEIF*
 
 The bytes go into a pooled buffer that the content hash and the decoder both read (#260). There is no staging file, so `limits.maxImageBytes` is a hard ceiling rather than a policy: one enormous image is refused and the process is not.
 
-The hash is taken as the bytes pass and closed only when the declared length has arrived, so **a transfer that stops halfway fails that image** and the hash of half a photograph can never become a cache key. Where the declaration named a `sizeBytes` or a `contentHash`, both are checked on arrival; a disagreement is `content_mismatch`, the image fails, and the caller may re-read and send it again.
+The hash is taken as the bytes pass and closed only when the declared length has arrived, so **a transfer that stops halfway fails that image** and the hash of half a photograph can never become a cache key. Where the declaration named a `sizeBytes` or a `contentHash`, both are checked on arrival; a disagreement is `content_mismatch`, the image fails, and the caller may re-read and send it again unless the walk is closed and nothing else is owed.
+
+### The end of the walk, and the photographs that will not come (3.1)
+
+An image answered `needsContent` that PDM does not hold is owed, and a search waits for what is owed: up to `limits.ingestPartialSeconds` (300 by default) after `complete`, when the sweep gives up on it. A caller that already knows it will not send some of them, because the source refused a file for good, the file is gone or the upload attempts are used up, says so with `undeliveredTotal` on `complete`. Once no more than that number is owed, PDM gives those up, counts them in `totalUncheckedImages` and goes on without waiting. Images answered `rejected` are left out of the number, because PDM knows about those.
+
+It is a way to end a wait and not a count anybody is shown. While more is owed than stated, PDM keeps waiting, because some of it may still be on its way, and a number that is too high is not an error. Nothing is given up while an upload is running: the caller may count as lost one whose answer it did not get. A search with nothing left owed and its walk closed takes no more bytes.
+
+Absent or null means the caller did not say, and the wait is as it was. Below zero is `400 invalid_request` and the walk stays open. It is not read with `outcome: "failed"`, and on a repeated call the first statement stands.
 
 ### Credits, and why the unit is an image
 
@@ -464,7 +487,7 @@ That matters for real managers rather than hypothetically. Drive addresses a fil
 
 **The first is the recommended one**, because a result that is smaller than it should be is better than one that is wrong, and a rescan restores it.
 
-**#277 took it, and narrowed it by one condition.** A manager reports the old reference gone only when the reference actually changed - that is, when its own `newImageRef` for the moved file differs from the reference it was given. Drive's file ids survive a move, so a Drive move reports nothing and loses nothing; `local`'s and Dropbox's references are paths, so a move there reports every one of them and those photographs leave their duplicate groups until a rescan. Reporting unconditionally would cost Drive its groups for no reason, and reporting nothing would leave the other two with stored references that resolve to nothing and tiles that stop opening with nothing in any log. The manager's own answer is the only thing that can tell the two cases apart.
+**#277 took it, and narrowed it by one condition.** A manager reports the old reference gone only when the reference actually changed - that is, when its own `newImageRef` for the moved file differs from the reference it was given. Drive's file ids survive a move, so a Drive move reports nothing and loses nothing; `local`'s and Dropbox's references are paths, so a move there reports every file it moved and those photographs leave their duplicate groups until a rescan. Reporting unconditionally would cost Drive its groups for no reason, and reporting nothing would leave the other two with stored references that resolve to nothing and tiles that stop opening with nothing in any log. The manager's own answer is the only thing that can tell the two cases apart.
 
 An operation that renames a reference is still the proper fix, and it is still open. It is **additive** - a minor, not a major - and nothing outside this repository is waiting on it, so it can be taken at any point. Recorded in section 16.
 
@@ -481,6 +504,20 @@ An operation that renames a reference is still the proper fix, and it is still o
 An import may not land under a different resource manager than the one it was exported from. The refs inside were minted by that manager and mean nothing to another, so the result would render as a page of broken tiles.
 
 That check needs the document to name its resource manager. Format 1.0 did not: it carried `dataSource`, the name of the closed enum. #143 bumped the format to 2.0 for exactly this reason - the document now carries `resourceManagerId` (DuplicateSearchResultExport.cs) and the importer still reads the old spelling, mapping the enum member onto the built-in id it became. The `ExportDocument` schema in the OpenAPI document describes that 2.0 shape.
+
+`totalGroups` and `totalDuplicateImages` of a document count its visible groups, and the document holds the hidden ones beside them, each with `isHidden`. `groupCount` and `imageCount` of `POST /v1/imports/validate` and `POST /v1/imports` count every group in the document, the hidden ones too. A document whose visible groups no longer match its totals is refused; a hidden group cut out or added by hand cannot be told from the document, since no total counts it.
+
+An exported document names nobody: its `path` and `sourceDirectory` carry the reference and the directory with the person taken off (format 2.3). An import takes off any person in front of them and puts the importing person's id in front of each reference, which is the form a scan by that person stores and `images/gone` looks up, so the photographs of an imported result are found the same way as those of a scan. A person is only a GUID with hyphens followed by `::`, so `a::b` stays whole, and a reference that holds `::` of its own is kept bare.
+
+An imported result is told from a scan and has ids of its own. The import mints every `groupId` and `imageId` and reads none from the document, which may come from a result stored beside it; `imageRef` stays as the document declares it, a `Ref` or not. `origin` is `import` for a result with no stored folder reference. `completedAt` of the document is kept and says nothing about the origin.
+
+The `folderRef` of an import names no folder to scan. It is the label where that is a `Ref` already, and otherwise `import~` and the base64url SHA-256 of the label, so a label with a space, a slash or a colon still answers a value the contract allows, the same every time. It is composed on each read and never stored, and the `folderRef` filter of `GET /v1/results` finds an import by it, not by a raw label that is no `Ref`. `POST /v1/imports/validate` answers the `folderRef` and `displayLabel` the imported result will answer. The `displayLabel` of a result, of a scan too, is cut to 256 characters; the export writes the whole label.
+
+Known limits:
+
+- An import stored with the group and image ids of its document shares them with the scan it was exported from, if that is stored here, until the document is imported again with `replaceExisting`. Its `origin`, `folderRef` and the filter need no re-import.
+- A scan saved by 0.2 has no stored folder reference and nothing tells it from an import: it answers `origin` `import` and the `folderRef` of one.
+- An import whose label equals the reference of a scan answers the same `folderRef`, so the filter returns both.
 
 ---
 
@@ -551,7 +588,7 @@ A resource manager's backend runs the whole cycle. Every row is a call it makes;
 | start | `POST /v1/searches` | 202 with a `searchId` and an opening credit balance |
 | walk, and declare | `POST /v1/searches/{searchId}/items` | per item: `cached`, `needsContent` or `rejected` |
 | send what is wanted | `PUT /v1/searches/{searchId}/items/{imageRef}/content` | one credit each; `ingest_credits` says how many are free |
-| the walk ends | `POST /v1/searches/{searchId}/complete` | the total becomes known and a percentage starts meaning something |
+| the walk ends | `POST /v1/searches/{searchId}/complete` | the total becomes known and a percentage starts meaning something; `undeliveredTotal` ends the wait for what will not be sent |
 | watch progress | `search_progress` on the stream; `GET /v1/searches/{searchId}` on start-up, after a reconnect, or when the channel is quiet | the read is authoritative, the stream is the optimisation |
 | open the result | `GET /v1/results/{resultId}` | counts and origin |
 | page the groups | `GET /v1/results/{resultId}/groups?page=1` | identifiers, references and what the scan measured |
@@ -631,7 +668,7 @@ The same accounting one major later, so that every retired operation has one pla
 | `POST /v1/tokens/media` | nothing. The same |
 | `ResultImage.name`, `.displayPath`, `.available`, `.trashed` | the manager's frontend has all four locally (section 8) |
 | `GroupPageResponse.availabilityChecked` | goes with them |
-| `Result.connectionState` | the manager compares the result's `accountRef` with its own session (#250) |
+| `Result.connectionState` | the manager's frontend compares the result's `accountRef` with the accounts linked there (#250) |
 | `ResourceManagerDescriptor.capabilities`, `.health`, `.connected`, `.accountLabel`, `.contractVersion`, `.supportsPicker` | facts about a manager, answered where they are true |
 | `StartSearchRequest.recursive` | how deep to walk is the caller's decision |
 | `StartSearchRequest.cacheFolderRef` | `cacheOnly` on a declared item (section 7) |
@@ -714,6 +751,8 @@ One thing in that minor is a defect fixed rather than a field added, so it is wo
 
 **2.4 adds two response fields and one enum, all additive** (#226): `totalUnsupportedImages` beside the `totalBrokenImages` a result has declared since 1.0, and `errorCode` on a `ResultImage`. Nothing about the surface moved - both of the places this fact belongs in were already declared and both were always empty. Section 8 has the reasoning and the two codes.
 
+**3.1 adds two counts of what a scan left out**, beside the sign-in of section 21: `totalUncheckedImages` on a result (section 8) and `undeliveredTotal` on `complete` (section 9). Both are optional fields.
+
 **3.0 removes the one thing a caller could say, and adds nothing** (#318): `POST /v1/events`, `events:publish`, the four kinds and the two limits that bounded them. The operation was a relay into a notification channel that had had no subscriber since #251, and only one of its kinds did anything besides relaying - a number 2.3's `expectedTotal` already carries on a call the caller is making anyway. Section 19 has the record and history.md has the decision.
 
 **`PDM-Core-Version` negotiates inside the 3.x major only.** A client asking for a 2.x or 1.x minor is refused with `400 unsupported_core_version` naming both sides, rather than served an API that has none of the operations it was written against. `CoreApiVersion.OldestSupported` is `3.0` and does not follow the served minor: a major starts its own window, and within one the floor moves only for a defect that cannot be fixed additively.
@@ -735,7 +774,7 @@ The other row here was full-size image bytes: `GET /v1/images/{imageId}/content`
 
 `folderRef` and `displayLabel` are stored apart, which they were not. A search records the reference its picker supplied and the label beside it; a result records the reference it was scanned from and keeps the readable label beside that. For a cloud manager those two genuinely differ, and conflating them meant a cloud search could never be matched to the result it had just written. 2.0 does not change any of that; it is the reason `displayLabel` is worth sending.
 
-Two obligations this document used to place on the implementation are **gone with the credential that owed them** (#277). A media token travelled in a query string, because its whole purpose was to be usable from an `img src` where no header can be set, and that cost a redaction rule in PDM's own request logging and a `Referrer-Policy: no-referrer` on every image response. No operation here accepts a token in a URL now, so there is nothing in a request line to redact and no image URL to keep out of a `Referer`.
+Two obligations this document used to place on the implementation are **gone with the credential that owed them** (#277). A media token travelled in a query string, because its whole purpose was to be usable from an `img src` where no header can be set, and that cost a redaction rule in PDM's own request logging and a `Referrer-Policy: no-referrer` on every image response. No operation here accepts a token in a URL now, so there is no credential in a request line to redact and no image URL carrying one to keep out of a `Referer`. A request line can still name a person's folder or photograph, and the desktop bug report redacts it.
 
 The private `/tasks/*`, `/files/*`, `/export/*` and `/import/*` routes were untouched, were not aliases of these and were never reimplemented on top of them. They were expected to go with #165 and did not, because that turned out to be a different piece of work; #251 is the issue that owned their retirement and they are gone. What is left under `/tasks` is the admin diagnostics sub-group, which was never part of this mapping.
 
@@ -873,3 +912,29 @@ A subscription is per (user, client) because that is what the credential names. 
 The live duplicate-group preview and the "you have an interrupted search" prompt both reach the browser and neither is here. The first is a full snapshot of every group found so far, sent per tick, which is a rendering aid rather than an answer; the second is a fact a subscriber gets from `GET /v1/searches?status=interrupted`, which it reads on reconnect anyway. Adding either would be putting something on this channel that a reconcile already answers better.
 
 Server-side prose - the broker, the observer the progress store hands readings to, and the ceilings - is `core-answer-path.md`.
+
+---
+
+## 21. Every client signs in with a code (3.1)
+
+Before 3.1 an administrator issued a registration's app id and secret in the admin panel and somebody copied them into the manager. That is fine for a backend, and wrong for a manager that **is** an app on somebody's phone: it has nowhere to keep a secret, and every copy of it would carry the same one, revocable only for all of them at once. So since 3.1 every client signs in the same way, the device authorization grant of RFC 8628 in this API's wire conventions (#354) - "device" being RFC 8628's word for whatever asks:
+
+1. `POST /v1/device-authorizations` with `{ resourceManagerId, deviceName }`, anonymous. The answer is a `deviceCode` the client keeps and a `userCode` it shows - `WDJB-MJHT`.
+2. Somebody signed in to PDM types the code on PDM's Devices page, sees what is asking, from which address and what it would be able to do, and allows or refuses it. Where the deployment has a page a browser can reach, `verificationUri` says where; on a desktop there is none and the client tells the person to open PDM on their computer.
+3. The client polls `POST /v1/device-authorizations/redeem` with its `deviceCode`: `authorization_pending` until somebody decides, `slow_down` if it polls sooner than `intervalSeconds`, `access_denied` if refused, `expired_token` when the code is over, and once approved its credentials - **exactly once**.
+
+What step 3 hands over, and who may do step 2, is the registration's kind:
+
+| | Service | App |
+| --- | --- | --- |
+| Approved by | an administrator | the person the device will act for |
+| `kind` | `service`: the registration's `appId` and a new `appSecret` | `device`: a `deviceId` and `deviceSecret` of its own |
+| Then | `POST /v1/tokens/app` with a `userRef`, as always | `POST /v1/tokens/device`, no `userRef` |
+
+**An app has no client credentials**, and `POST /v1/tokens/app` refuses an app's registration even with a secret issued before it became one: the point of the kind is that no copy of the app carries a secret that names everybody. **A service is approved only by an administrator**, because it acts for every user of its registration. The code is typed on PDM's page and never picked from a list, so a request somebody else started cannot be approved by accident.
+
+**What the anonymous half costs.** Both operations answer a caller that has presented nothing. They are charged to the caller's address, a code lives ten minutes and dies on its first decision, only a bounded number wait at once (overall and per address), and nothing a stranger can create reaches the database: the codes are in memory, and a row is written only when somebody has approved one. A restart forgets every waiting code and the client starts again.
+
+**Revocation is immediate.** A person signs a device out on the Devices page; the credential is deleted, and a token minted from it is refused on its next call rather than at its expiry - except a `GET /v1/stream` already open, which ends when its token does, as it does after a grant stamp moves. A service's secret is rotated or revoked in the panel, which moves the grant stamp. Changing a registration's kind moves the stamp too, in either direction.
+
+The server side - where the codes live, the table, and what this means for a desktop reached from the internet - is `device-sign-in.md`.

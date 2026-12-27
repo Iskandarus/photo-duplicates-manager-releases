@@ -54,7 +54,7 @@ repeat
             open the image, PUT its bytes
             credits.Settle(what the answer said)
 until batch.isLast
-POST /v1/searches/{id}/complete
+POST /v1/searches/{id}/complete              (carrying undeliveredTotal)
 ```
 
 Six things in it are decisions rather than mechanics.
@@ -63,7 +63,7 @@ Six things in it are decisions rather than mechanics.
 
 *Before* the walk rather than beside it, on two grounds: the acceptance is that a total is on screen before the first embedding is computed, which counting concurrently does not guarantee; and a count racing the walk against one upstream service is two passes competing for one quota. What it costs is a listing pass with no file opened, nothing hashed and nothing downloaded, in front of a scan that downloads and embeds every photograph it finds.
 
-**A count is never a bound.** Nothing loops until it is reached, no scan ends because of it, and PDM never reports it below what has actually been declared - so a count that turns out low slows the bar down rather than taking it past the end, and one that turns out high leaves the bar arriving late. Every way of failing answers null, and null puts the dialog back to "found N so far": a count that could end the scan it was going to describe would be worse than no count at all.
+**A count is never a bound.** Nothing loops until it is reached, no scan ends because of it, and PDM never reports it below what has actually been declared - so a count that turns out low slows the bar down rather than taking it past the end, and one that turns out high leaves the bar arriving late. Almost every way of failing answers null, and null puts the dialog back to "found N so far": a count that could end the scan it was going to describe would be worse than no count at all. The one exception is in the SDK's driver: the count begins with the same listing as the walk, so when a call has had all its tries (section 5a) and the service has answered nothing yet in this scan, the scan fails there instead of asking the same again.
 
 **Only what will be declared is counted**, by exactly the two tests the walk applies - the manager's own idea of an image, then the format list this deployment publishes (#207). A folder of photographs with a spreadsheet in it counts the photographs, and a file PDM cannot decode is left out, because the number at the end of the walk has to be the number of photographs actually processed.
 
@@ -73,7 +73,9 @@ Six things in it are decisions rather than mechanics.
 
 **A batch that is not the last and names no cursor fails the walk.** There is nothing to ask the next question with, and asking the same question again would answer the same thing forever, so the walk is completed as `failed` with a line somebody can read rather than spun on.
 
-**The walk is completed even when it went wrong.** `POST .../complete` with `outcome: failed` and a detail is the difference between a search that ends and one that hangs until a cleanup worker calls it interrupted. Two paths complete nothing, and both are searches PDM has already settled: cancellation, and a `search_not_ingesting` anywhere in the feeding. The completion is made on a token of its own with a fifteen-second deadline rather than on the scan's - it is owed even while the process is stopping, but the client it goes on carries the event stream and so has no timeout, and an unbounded wait there would hold the host's shutdown open.
+**The walk is completed even when it went wrong.** `POST .../complete` with `outcome: failed` and a detail is the difference between a search that ends and one that stays running until the API is next started and marks it interrupted. Two paths complete nothing, and both are searches PDM has already settled: cancellation, and a `search_not_ingesting` anywhere in the feeding. Each attempt at the completion is made on a token of its own with a fifteen-second deadline rather than on the scan's - it is owed even while the process is stopping, but the client it goes on carries the event stream and so has no timeout, and an unbounded wait there would hold the host's shutdown open. A wait the rate limit asks for between attempts is not counted in that deadline and ends on the scan's own token (section 4).
+
+**The completion says how many photographs will not come.** The driver counts each one PDM asked for that it could not read or deliver, and sends the number as `undeliveredTotal`, so the search does not wait out the core's sweep for them. The field is absent when there are none, and on `outcome: failed`.
 
 **Progress is not reported at all, and there is nothing left to report it on.** PDM's own reading already counts what has been declared, so `enumeration_progress` would have been saying the same number twice; it was sent only where the registration held `events:publish`, which none of the four built-ins does. Core API 3.0 removed that operation with the notification channel it relayed into (#318), and the driver's announce path went with it. Nothing is owed in its place: the total rides the declaration as `expectedTotal`, so a manager granted nothing beyond ingest still gives the dialog a denominator.
 
@@ -131,7 +133,7 @@ Four things to keep.
 
 - **A missing record is today's behaviour, not an error.** A search opened before there was anywhere to record this, or one whose record has aged out, resumes descending and under whichever account PDM answers with. Nothing here may be a reason a scan cannot be continued.
 - **It is recorded on every drive, not only when a scan is first started.** A resume opens a *new* search - PDM answers with a new `searchId` carrying `resumedFromSearchId` - so the walk that starts is keyed by the new one, and a scan resumed twice would otherwise lose its settings on the second.
-- **Resuming under a different account is refused rather than corrected**, and refused *before* PDM is asked to resume anything: a search PDM has already moved back to running with no walk behind it hangs until a cleanup worker calls it interrupted again. Walking the search's own account would also have been correct - it is what the missing-record case does - but somebody who moved the account bar and then pressed Continue is asking for something this cannot give them, and quietly ignoring the control they just used is the worse of the two answers.
+- **Resuming under a different account is refused rather than corrected**, and refused *before* PDM is asked to resume anything: a search PDM has already moved back to running with no walk behind it stays running until the API is next started and marks it interrupted again. Walking the search's own account would also have been correct - it is what the missing-record case does - but somebody who moved the account bar and then pressed Continue is asking for something this cannot give them, and quietly ignoring the control they just used is the worse of the two answers.
 - **Null is not a value in that comparison.** On either side it means "the default account, whichever that is now", so a session that has since named the very account the search already ran under is not a disagreement: only two present refs that differ are.
 
 ## 4. Credits, from the caller's side
@@ -152,6 +154,12 @@ Three properties are worth keeping.
 
 When the window is empty the driver waits for a change and, if nothing changes within a couple of seconds, **reads the balance off `GET /v1/searches/{id}`**. The push is the optimisation and the read is authoritative, which is the same relationship a progress reading has (#228).
 
+**A rate limit is not a credit, and the core's holds the whole scan.** Any `429` of the core except `ingest_credit_exhausted`, one with no readable code included, pauses every call of that scan, and the refused call is then repeated as it was. It covers capabilities, declare, upload, probe, the balance read, complete and the token exchange. The wait is the `Retry-After` header (seconds or a date), else `retryAfterSeconds` of the body, else 60 seconds, and is held between 1 and 300 seconds. One pause is shared by all the uploads of a scan, because the allowance belongs to the user and a call sent beside a refused one only spends more of it. A refusal of this kind costs no attempt and no credit wait, and there is no limit on how often a scan waits; cancelling the scan or stopping the manager ends the wait. An upload waits before it opens the image, so it holds no file and no download meanwhile; a probe and the balance read after a refused credit wait with the image open. `ingest_credit_exhausted` states no time and is handled by the credit window: read the balance, wait two seconds, and leave the image out after the twelfth refusal.
+
+That pause is for the core alone. A cloud service that refuses for the rate has a pause of its own, one for each linked account, shared by the scan and by whatever a person is doing with that account meanwhile (resource-manager-cloud.md section 6). The two are kept apart and do not multiply: a wait for the cloud happens while the image is being opened and costs no upload attempt, and a wait for the core costs no cloud try.
+
+Known limit: the core answers `Retry-After: 60` whatever is left of its window, because the limiter does not state the rest, so a scan that spends the upload allowance early stands still for up to a minute longer than it has to. The person sees a progress bar that does not move, and the reason is in the manager's log alone. Nothing is lost, and the scan goes on by itself.
+
 Two bounds apply to an upload and they limit different things: PDM's credit window is what the core will hold, and `MaxParallelUploads` (four by default) is how many files this manager is willing to have open on its own upstream service at once. The smaller of the two is what runs.
 
 ## 5. Sending the bytes
@@ -170,6 +178,8 @@ The buffer is bounded by the `maxImageBytes` the deployment declares, because a 
 
 **Resume is the exception, not the shape.** After a transfer that did not finish, the driver probes with `Content-Range: bytes */<total>` and no body, learns the length of the prefix the core holds, and continues from it where the bytes can be advanced to that offset. Against this disk that is a seek and the second request carries the tail alone; against a cloud service the body is re-read and re-buffered, so the saving is the upload rather than the download. Where a total is not known, the image simply goes whole again.
 
+A `rate_limited` upload or probe is not a refusal of the photograph: the scan waits and sends it again (section 4).
+
 **Three refusals mean something other than "this photograph is not in the search", and each has its own next step.**
 
 | Answer | What it means | What the driver does |
@@ -184,7 +194,13 @@ The second is the refusal the contract *builds* a next step for, and treating it
 
 The third is not about the image it arrived on. The contract's own words are that a caller which keeps sending after it "is walking a source nobody is waiting for", so the walk stops - and stops **silently**: the search was cancelled or its walk was already closed, and completing it as failed would be a second statement about a fact PDM has settled. A declaration refused the same way says so too, so the distinction reaches a batch as well as an upload.
 
-An image that cannot be delivered after three attempts is **left out of the search and the walk goes on**. A file deleted since the walk saw it, a permission somebody changed, one object an upstream service refuses - none of those is a reason to stop, and the core's own sweep gives up on what never arrives, returning the credit with it. A refusal for want of a credit is a wait rather than an attempt and is bounded separately: a caller that honours its credits never sees one, so twelve in a row means the window and the core disagree, and a disagreement that does not resolve must not hold a credit and an image open for the life of the process.
+An image that cannot be delivered after three upload attempts is **left out of the search and the walk goes on**, and so is one the manager cannot read. A file deleted since the walk saw it, a permission somebody changed, one object an upstream service refuses - none of those is a reason to stop. It is counted, and the completion says how many will not come (section 3), so the core gives them up and returns their credits; its own sweep is the fallback for a caller that did not say. A refusal for want of a credit is a wait rather than an attempt and is bounded separately: a caller that honours its credits never sees one, so twelve in a row means the window and the core disagree, and a disagreement that does not resolve must not hold a credit and an image open for the life of the process.
+
+### 5a. When the cloud service refuses a download
+
+This is the SDK's driver, so the three cloud managers. A photograph is not left out at the first passing refusal: a download that meets a fault (a 5xx, a network fault, a timeout) is made 5 times before the photograph is left out, and a rate refusal is waited out and leaves none out by itself. An answer that asking again cannot change, such as a 404, still leaves it out at once. When the walk ends, the manager's log says how many photographs were left out, and the completion carries the number (section 3).
+
+A rate limit has an end too. When the service has refused for the rate for 20 minutes with no answer in between, the scan stops waiting and ends as `failed`, because what is being refused is no longer one photograph. The rules and their reasons are in section 6 of resource-manager-cloud.md.
 
 ## 6. Which direction a search takes
 

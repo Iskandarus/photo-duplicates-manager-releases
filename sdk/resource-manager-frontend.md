@@ -102,7 +102,7 @@ A search, a result, a group and an image come back from `/workspace/*` exactly a
 
 Those types live in `@pdm/manager-frontend` and may never live in `@pdm/frontend-shared`. Rule 4 of #247 is that no wire shape goes in the latter, because two frontends sharing a DTO are two frontends calling the same server - and the app host is not one of these four. Here that is exactly what they are: four frontends and four backends, one relayed contract, and the two halves of each pair written together.
 
-The **dictionaries** split the same way, one level further down. `common` - Cancel, Close, Retry, and the two sentences the shared API client produces - is `@pdm/frontend-shared`'s, because those read identically in every frontend. The search page's strings are `@pdm/manager-frontend`'s, because four managers draw that page. The sentences that name the resource are each manager's own, because "Choose a folder on this computer" is false in three of the four.
+The **dictionaries** split the same way, one level further down. `common` - Cancel, Close, Retry, and the two sentences the shared API client produces - is `@pdm/frontend-shared`'s, because those read identically in every frontend. The search page's strings are `@pdm/manager-frontend`'s, because four managers draw that page. The sentences that name the resource are each manager's own, because "Choose a folder on this computer" is false in three of the four. A refusal is worded by the `code` of the problem, looked up in the strings files, and never by the server's `detail`, which is English prose for a log; a code with no text falls back to `common.somethingWentWrong`. The package also translates PrimeVue's own labels and hands the language to the number boxes. The built-in name "This computer" is translated only when it is exactly that name; a name an administrator typed is shown as typed.
 
 ---
 
@@ -136,7 +136,7 @@ Three things moved here at core API 2.0, and each one was a loop through PDM bac
 
 **A tile.** `/workspace/images/{imageId}/thumbnail` called `/core/v1/images/{imageId}/thumbnail`, which dialled `/v1/images/{imageRef}/thumbnail` on this manager - three hops to fetch a file from the program that started the request, and since #254 the core cannot dial anything at all. What made the loop removable rather than merely wasteful is that `imageRef` was on every `ResultImage` already, "so a workspace can join against its own state".
 
-**A caption.** PDM used to make one `images:batchMetadata` call per page of groups and hand back `name`, `displayPath` and `available` on each image. `POST /workspace/images/describe` is that call, made by the page against the backend beside it. It is **per page and never per tile**, which is the whole economy of it: a hundred tiles asked one at a time is a hundred round trips against somebody's API quota, slower than the page they annotate. A tile with no description has **no caption rather than a wrong one** - a name stored anywhere but the manager stops being true the moment somebody renames the file (#229) - and "no description" and "the manager says it is gone" are different states that the screen says different things about.
+**A caption.** PDM used to make one `images:batchMetadata` call per page of groups and hand back `name`, `displayPath` and `available` on each image. `POST /workspace/images/describe` is that call, made by the page against the backend beside it. It is **per page and never per tile**, which is the whole economy of it: a hundred tiles asked one at a time is a hundred round trips against somebody's API quota, slower than the page they annotate. A tile with no description has **no caption rather than a wrong one** - a name stored anywhere but the manager stops being true the moment somebody renames the file (#229) - and "no description" and "the manager says it is gone" are different states that the screen says different things about. `available: false` with an error other than `not_found` counts as "no description", not as gone.
 
 **A deletion.** The three-way authority check of `docs/core-api.md` section 10 collapsed to one, held by the program that can actually check it. What is left for PDM is the part nobody else can do: a deleted photograph is gone from *every* stored result that names it, and a manager cannot know which those are, so it reports the references with `POST /v1/images/gone` and PDM drops the rows, dissolves any group left below two images and recomputes the aggregates.
 
@@ -168,15 +168,19 @@ Four things about a run, each of which is a decision rather than an implementati
 
 **A run covers the page and says so.** That was already true of the host's panel and it said so nowhere, so "keep the oldest in each group" quietly meant the fifty groups on screen. The sentence is drawn from what the run actually did rather than written as a caption, so a page with nothing split says nothing about splitting.
 
-**The four location rules read an opaque string, and there is no parent-folder rule.** Five of the host's twenty criteria were about *where* a file is, and they were written when PDM stored a filesystem path. It stores a reference (#229) - a file id for two of the four managers built here - and the one readable location there is, `displayPath`, is presentation only and has not reached PDM at all since 2.0. This package may name no manager either, so it cannot know one manager's grammar even for its own files. So the four that survive treat the string as opaque: how long it is, whether it contains something, whether it matches an expression. The parent-folder rule split it on separators, which is exactly the parsing the contract forbids, and it is gone rather than approximated. A page whose descriptions did not come back says so, because such a rule then matches nothing and a person would otherwise conclude the panel is broken.
+**The four location rules read an opaque string, and there is no parent-folder rule.** Five of the host's twenty criteria were about *where* a file is, and they were written when PDM stored a filesystem path. It stores a reference (#229) - a file id for two of the four managers built here - and the one readable location there is, `displayPath`, is presentation only and has not reached PDM at all since 2.0. This package may name no manager either, so it cannot know one manager's grammar even for its own files. So the four that survive treat the string as opaque: how long it is, whether it contains something, whether it matches an expression. The parent-folder rule split it on separators, which is exactly the parsing the contract forbids, and it is gone rather than approximated. When descriptions did not come back and no location is left to read, the panel says so, because such a rule then matches nothing and a person would otherwise conclude the panel is broken.
 
 The measurements come from the result and never from a description, although both carry a size and a width. The result's are what the scan recorded and are there for every image; a description is one call that may not have come back, and reading whichever is present would make the same rules answer differently on a page whose captions failed.
+
+**Keep one copy is checked at the act, not only at the selection.** With the box on, Delete, Recycle and Move judge the selection when the button is pressed, before any dialog or folder picker, and again just before the request: a selection made with the box off, or one whose kept copy went missing after the page was described again, is refused with the sentence the selection uses. A change to the selection that adds no image is always accepted, so a person can untick their way out. While any photograph on the page cannot be checked, Delete and Recycle are off whatever the box says, Move stays, and a banner with Retry says why (a result held for its account says that instead, section 5.3); the hold is checked when the button is pressed and again just before the request. With the box off and no hold the actions go through, and where a group would lose every copy the delete dialog, the recycle dialog and Move's folder picker say in how many groups every copy will go, or be moved. A group split across pages is not counted.
 
 ### 3c. Two things that happen around an action (#271)
 
 **A batch says it is happening, for the whole of its run.** `BusyOverlay.vue` covers the frame - including this manager's own header, which used to stay clickable while a delete was in flight against the photographs on screen - is announced (`role="status"`, `aria-live="polite"`, `aria-busy="true"`), and takes focus so a keyboard does not go on tabbing through controls the pointer can no longer reach. It is **indeterminate on purpose**: a file operation performs one batch and answers once, at the end, with a count, so there is no per-item progress to draw and a bar would be a claim about the wire that is not true. It covers the frame and not the application, which is also a decision - one manager's batch should not freeze the host's chrome around it.
 
 **Every destructive action is asked about the same way.** `useConfirmAction` is the one affordance; the four screens that each wrote their own `confirm.require` are moved onto it, and cancelling a running scan gains the question it never had. That last one matters more than it looks: a cancelled search is not `interrupted`, so the resume the progress panel offers is not drawn for it, and its reading is forgotten outright (#228) - there is nothing to go back to and not even a number left to look at. Reversible actions are drawn without the danger colour and irreversible ones with it, which is why moving to a recycle bin and deleting permanently do not read alike. It defaults to irreversible, so an action added without thinking about it is asked about in the louder way.
+
+**A file action that did not do everything says why.** When a recycle, delete or move leaves some files failed or skipped, the results page names the reasons in a report under the action bar; a batch done in full shows only the notice. The report stays until the next file action is sent, also when the page fails to reload or the last page empties.
 
 ### 3d. Which of the three actions is offered, and who answers that (#294)
 
@@ -232,6 +236,18 @@ The other half is in the driver rather than on the screen, and the count is why 
 
 **It is latent today and that is the point of fixing it now.** All four built-ins declare the capability and each of the three cloud services lists a whole subtree in one query, so no deployment that exists can reach the bad case. It goes live at the first third-party manager that cannot descend - which is the premise the whole platform rests on, and the least affordable moment for a silent wrong answer, because the person watching will have no idea which side to blame.
 
+### 3f. What a page shows while it has nothing to show
+
+**A page that could not be read must not say that there are no duplicates**, because a person who believes it closes a result that has them. So the result page is in one of four states - loading, ready, failed with Retry, or gone with only Back and no folder heading - and nothing of the result, its banners included, is drawn outside ready. Gone is HTTP 404 on the result or on its groups and nothing else, since only that says Retry cannot help; any other refusal, or no answer, is failed. These reads raise no error notice, because the page says the failure itself; the unreachable banner still shows.
+
+The empty texts follow only a successful read with no groups. Paging counts images, so deleting or hiding can leave the current page past the end while groups remain: an empty page there moves to the last page with groups.
+
+The descriptions of the photographs are applied only together with the page they belong to. A late answer for another page would otherwise replace them, a file reported missing would count as the kept copy again, and Delete could remove every existing copy of a group. The banner's Retry describes the shown page again and keeps the groups and the selection; a late answer for a page that was left is dropped. The selection rules a person built, and whether their panel is open, are held by the result page rather than by the panel, so they survive its states.
+
+A tile whose preview failed asks for it once more when a new description says its file is there, so a successful Retry brings the previews back as well as the captions. The second request goes past the browser's cache, because a manager may have let the browser keep the refusal. A file that cannot be decoded is therefore asked for once per successful Retry and never on its own, since a failure alone does not ask. Tiles of a running scan never ask again, because their page is described again as the groups grow.
+
+The saved results on the search page have the same fault to avoid and are loading, failed with Retry, empty or listed. A finished scan changes them, so they are read on opening and again each time a search is first seen to be over (completed, failed, cancelled or interrupted), and only the latest read is applied. That notice comes from the list of searches, so a request for them made during a read is answered by the read after it (at most two reads), because the running one may be older than the change. Neither a read, nor a message of the stream, nor the answer to starting a scan turns a completed, failed or cancelled search back to running; an interrupted one that is resumed runs again.
+
 ## 4. Progress: pushed, and also readable
 
 Three legs, and the two ends of them are the same object.
@@ -248,7 +264,11 @@ scan  ->  SearchProgressSnapshots  ->  GET /core/v1/stream  ->  the manager  -> 
 
 **Nothing is buffered for a frame that is not connected**, and **a slow frame is dropped from and told**. The queue in front of each frame is bounded; a write that does not fit marks that subscriber, and the next thing it successfully receives is a `resync`. Silently skipping would leave a page showing a number that stopped moving, which is indistinguishable from a scan that stalled. The answer to a resync is the same one it is upstream: read where things stand.
 
-**The read is authoritative and the stream is an optimisation.** The page reads on mount, after starting a search, on regaining visibility and on any resync. That is safe precisely because a reading is absolute state rather than a delta: re-applying one cannot double-count. There is no timer - a page that polls a finished scan every two seconds keeps a laptop awake to learn nothing.
+**The read is authoritative and the stream is an optimisation.** The page reads on mount, after starting a search, on regaining visibility and on any resync. That is safe precisely because a reading is absolute state rather than a delta: re-applying one cannot double-count. Progress is never polled - a page that polls a finished scan every two seconds keeps a laptop awake to learn nothing.
+
+A refused stream (`EventSource` in `CLOSED`, which it does not retry by itself) is followed by a read of the searches, which renews the session if that is needed, and is then opened again: at once the first time, then after 1 s doubling to 30 s until a `ready`. The page holds one stream, always on the current session, and any number of 401 answers at once share one renewal.
+
+Known limit: a renewal that itself fails (the host does not answer within 5 s, or the exchange is refused or answers 503) leaves the frame on its boot page and nothing tries again by itself; the Retry button of that page reloads the frame.
 
 **What is done is shown in both branches** (#271). Until the walk closes nobody knows the total, so there is no denominator and the bar is indeterminate (#163) - but `processedItems` is in the same reading either way, and the panel used to withhold it for exactly as long as the walk was open, which on a real library is most of a scan. So the words are "N processed, M found so far" while it is open and "N of M" once it has closed. The denominator being unknown is not a reason to hide the numerator, and "found M" on its own is a number that climbs while reading like a total - which is how a correct screen got reported as a wrong one.
 
@@ -306,7 +326,8 @@ So a flow has **two shapes and the page does not try to tell them apart**. With 
 
 The `accountRef` is contract 1.2's and is the manager's own opaque value - like `imageRef` and `folderRef`, and unlike `userRef`, which names a user. Three things about how a choice is made:
 
-- **It rides the session, not every request.** It is a mode a person is in, and a page that had to thread it through every call would eventually forget one - which is a scan silently started against a different drive.
+- **The choice rides the session.** It is where a new scan runs and what a read that names no account uses. A call about a result names the account of the result instead (section 5.3). The search page's folder picker and the live groups of a running scan name none, and neither does `/workspace/roots`, which has no field for it.
+- **A scan always names its account to the core**: the chosen one, else the first linked one, else none.
 - **A ref belonging to nobody is refused, not replaced.** `POST /workspace/accounts/select` checks it against this user's own links and answers `forbidden` otherwise, and the refusal leaves the session working in nothing rather than in something else. That is contract 1.2's rule, enforced where a person actually chooses.
 - **A choice whose account has gone is forgotten on read.** Somebody disconnecting a link in another tab would otherwise leave a session pointing at it, and the next scan would be refused three services down.
 
@@ -314,15 +335,45 @@ The `accountRef` is contract 1.2's and is the manager's own opaque value - like 
 
 Core API 1.4 (#250) carries `accountRef` on `StartSearchRequest`, on `Search` and on `Result`. PDM keeps it on the job, copies it onto the result and hands it back to the manager; it never learns what an account is. See section 7 of [`core-api.md`](core-api.md).
 
-That is what makes the result page able to say three different things where it used to have two, and they must not read alike:
+A reference names a file only within its account - on Dropbox it is the path - so a delete, a recycle or a move never reaches another account than the one the result was scanned under. The manager cannot know which that is, so the call says it and the manager checks it against its own links. This wire is internal to the managers: the published contract and the harness do not carry it.
 
-| State | What it means | What a person can do |
+- `accountRef` is an optional field in the bodies of `POST /workspace/files/recycle`, `files/delete`, `files/move` and `images/describe`.
+- `accountRef` is an optional query value of `GET /workspace/images/{imageRef}/thumbnail`, `images/{imageRef}/content` and `folders`.
+
+**A file action** is settled once for the whole batch:
+
+| Named in the call | Linked | What happens |
 | --- | --- | --- |
-| `differentAccount` | the result was scanned under an account that is no longer linked | connect **that** account again; connecting a different one will not open these photographs |
-| `disconnected` | there is no usable link here at all | connect an account |
-| `availabilityChecked: false` | nobody could be asked just now | nothing; the page is showing what was true at the last scan |
+| an account that is linked | any | runs under it, whatever is chosen |
+| an account that is not linked | any | 403 `forbidden` |
+| nothing | none | runs under no account to its end, whatever is connected meanwhile: a recycle or a delete fails each item with `auth_required` (207), a move answers 401 `auth_required` |
+| nothing | one, and no other was linked before | runs under it |
+| nothing | one, and another was linked before | 409 `conflict` |
+| nothing | several | 409 `conflict` |
 
-Telling somebody to reconnect when the first one is true sends them to fix something that is already fine. That is the defect this field exists to make impossible.
+A 403 or a 409 refuses the whole call: nothing is changed, there are no `results` and nothing is reported gone. An account disconnected while a batch runs does not move the rest to another one: the answer is 207 and the remaining items are `failed` with `forbidden`.
+
+**A read** runs under the named account, else under the chosen one, else under the first linked. A named account that is not linked is 403 `forbidden`, except in `images/describe`, which answers 200 with each item `available: false` and `error.code` `forbidden`.
+
+`GET /workspace/accounts` does not say that another account was ever linked. A page learns that only from the 409. The local manager has no accounts and its own copy of the workspace.
+
+**The result page** names `Result.accountRef` in every call about the photographs of the result: the descriptions (of the page, on Retry and of the unreadable files), the tile previews, the viewer and its strip, the original, the three file actions, and `folders` while the folder of a move is chosen. Which account is chosen does not matter. A result that names none sends no `accountRef` at all.
+
+It holds all three actions, a move included: the buttons are off, nothing is sent and the ticks stay. The reason is said at the top of the page, and the banner about photographs that could not be checked is not drawn beside it, because its Retry could not give what only the account can.
+
+| The result and the list of accounts | The page says |
+| --- | --- |
+| names an account that is not in the list | `account.gone` with `account.goneHint` |
+| names none, and more than one is linked | `account.unknown` |
+| names none, and a file action was answered 409 `conflict` | `account.unknown`, until the page is opened again |
+
+The first two rest on a list the page could read: after a failed read of `/workspace/accounts` they hold nothing and the backend decides. The third rests on the backend's answer, so it holds either way. A result that names no account while nothing is linked is not held for its account.
+
+The accounts are read when the result page opens, again after a file action is refused with 403 `forbidden` or 409 `conflict` and before anything is said, and after a 207 with an item `failed` as `forbidden`, which is how an account that went during a batch shows. A failed read after a refusal raises no notice of its own. A refusal is one notice: `account.gone` or `account.unknown` when the accounts explain it, else the words of the problem code (section 2.4). Hiding a group is the core's and is not held.
+
+**A saved result on the search page** says `account.gone` when the account it names is not linked, and which account it was scanned under when it is. It says nothing about an account for a result that names none.
+
+A manager without accounts (`auth.kind` `none`) reads no accounts, sends no `accountRef` and holds nothing, even for a result that names one.
 
 ---
 
@@ -354,9 +405,10 @@ Four npm workspaces under `front-end/managers/`, named `@pdm/manager-local`, `@p
 
 `@pdm/manager-frontend` is consumed **as source**: its `exports` point at `src/index.ts`, each manager's vite build compiles its `.vue` files, and `vue-tsc` type-checks them as part of that bundle's program. There is no build step for it and nothing to rebuild before `npm run dev` in a manager.
 
-`npm run build:managers` in `front-end/` writes each bundle straight into that service's `wwwroot`, which its csproj already copies to its publish output. Every packaging path therefore picks them up for free **provided they are built first**, which is ordered rather than noticed in all four places:
+`npm run build:managers` in `front-end/` writes each bundle straight into that service's `wwwroot`, which its csproj already copies to its publish output. Every packaging path therefore picks them up for free **provided they are built first**, which is ordered rather than noticed in all five places:
 
 - `asp-back/cicd/server/publish.ps1` and `publish.sh`, before the publish loop;
+- `asp-back/cicd/desktop/dev-desktop.sh`, before its publish loop;
 - `asp-back/cicd/desktop/build-desktop.ps1`, before the publish loop rather than beside the installer, because `-BackendOnly` exits before the installer steps and still needs it;
 - `.github/workflows/build-and-publish.yml`, before it publishes.
 
