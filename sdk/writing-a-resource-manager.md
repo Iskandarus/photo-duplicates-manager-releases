@@ -16,6 +16,7 @@ This document, the contract and the rest of the prose ship as one zip, from the 
 pdm-resource-manager-sdk-3.0.0.zip     core API 3.0, first publication
 pdm-resource-manager-sdk-3.0.1.zip     the same contract, a clearer guide
 pdm-resource-manager-sdk-3.1.0.zip     core API 3.1: a device may sign in with a code
+pdm-resource-manager-sdk-3.2.0.zip     core API 3.2: a reference may have 870 characters, a result per account
 ```
 
 The first two numbers are the **core API version**, which is what your client negotiates with the `PDM-Core-Version` header on every request; the third counts re-publications of the same contract and means nothing to a client. A `.sha256` sits beside the zip.
@@ -27,10 +28,10 @@ PDM's own source is private, so what is in that zip is the whole of what an impl
 There is nothing to install in order to *write* a manager: it is an HTTP client of the contract, in whatever language you like. There is one tool worth having in order to *check* one, and it is **on the same release, under the same number**:
 
 ```text
-pdm-harness-3.1.0-win-x64.zip          one self-contained file, nothing to install
-pdm-harness-3.1.0-linux-x64.tar.gz
-pdm-harness-3.1.0-osx-arm64.tar.gz
-pdm-harness-3.1.0-osx-x64.tar.gz
+pdm-harness-3.2.0-win-x64.zip          one self-contained file, nothing to install
+pdm-harness-3.2.0-linux-x64.tar.gz
+pdm-harness-3.2.0-osx-arm64.tar.gz
+pdm-harness-3.2.0-osx-x64.tar.gz
 ```
 
 `pdm-harness` plays the core on a loopback port and tells you what your manager got wrong; section 11a below says what it is for and [`manager-harness.md`](manager-harness.md) is the whole of it. One version covers both halves on purpose - a tool and a guide out of one release cannot disagree about which contract they describe. On macOS and Linux, `chmod +x pdm-harness` after unpacking. (There used to be a different tool, `pdm-conformance`, which checked a manager against the contract it *served*. It went with that contract - see [`resource-manager-api.md`](resource-manager-api.md).)
@@ -126,7 +127,7 @@ The person approving sees your registration's name, the name you sent in step 1,
 
 `imageRef`, `folderRef` and `accountRef` are opaque tokens you mint. PDM stores them and hands them back verbatim, and PDM never parses one.
 
-They are restricted to `A-Z a-z 0-9 . _ ~ -`, and may not be `.` or `..`. If your natural identifier is not URL-safe - a Windows path, a Dropbox path, anything with a slash - encode it, for example base64url. Encoded slashes in path segments are a reliable source of proxy and framework bugs, and the restriction also removes any temptation for PDM to read structure into a ref.
+They are restricted to `A-Z a-z 0-9 . _ ~ -`, may not be `.` or `..`, and a `folderRef` or an `imageRef` has at most 870 characters since 3.2 ([`core-api.md`](core-api.md) section 5). If your natural identifier is not URL-safe - a Windows path, a Dropbox path, anything with a slash - encode it, for example base64url. Encoded slashes in path segments are a reliable source of proxy and framework bugs, and the restriction also removes any temptation for PDM to read structure into a ref.
 
 **Refs must stay stable for the lifetime of the item**, because PDM stores them in search results that outlive the search. When one does change - a move, on a source that addresses a file by its path - tell PDM the old one is gone (section 7) and declare the new one on the next scan.
 
@@ -168,7 +169,7 @@ The balance is on the answer to every batch, on `GET /core/v1/searches/{id}`, an
 
 **Say how many you will not send.** Count the images PDM answered `needsContent` that you could not deliver (the file is gone, your service refuses it for good, your attempts are used up) and send the number as `undeliveredTotal` (3.1). Leave out the ones PDM answered `rejected`. Without it the search waits for them, up to `limits.ingestPartialSeconds` after this call; with it the search goes on as soon as no more than that number is owed.
 
-The result counts what was left out as `totalUncheckedImages`: these, and the files over `limits.maxImageBytes`. Show it beside the groups, because a result with a number there does not answer for the whole folder. A photograph answered `cached` whose embedding disappears before the scan reads it is not in it.
+The result counts what was left out as `totalUncheckedImages`: these, the files over `limits.maxImageBytes`, and the photographs whose `imageRef` is over 870 characters. Show it beside the groups, because a result with a number there does not answer for the whole folder. A photograph answered `cached` whose embedding disappears before the scan reads it is not in it.
 
 ### Resuming, and what PDM cannot hand back
 
@@ -232,7 +233,7 @@ Nothing about that path is required. A manager whose frontend is opened somewher
 
 ## 10. Versioning
 
-`PDM-Core-Version` on every request says what you were built against; PDM answers with what it served. A minor is additive and is negotiated down to the older side. A **major** is refused rather than degraded, with both versions named - so a client written against an earlier major gets a diagnosis and not a mystery. This deployment serves 3.1; a client asking for 1.x or 2.x is answered `400 unsupported_core_version` naming both sides.
+`PDM-Core-Version` on every request says what you were built against; PDM answers with what it served. A minor is additive and is negotiated down to the older side. A **major** is refused rather than degraded, with both versions named - so a client written against an earlier major gets a diagnosis and not a mystery. This deployment serves 3.2; a client asking for 1.x or 2.x is answered `400 unsupported_core_version` naming both sides.
 
 The rules are [`version-compatibility.md`](version-compatibility.md), and every change is in [`contracts/CHANGELOG.md`](CHANGELOG.md), whose second column is written for an implementer who does nothing.
 

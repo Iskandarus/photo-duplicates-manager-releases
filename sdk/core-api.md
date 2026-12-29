@@ -178,6 +178,12 @@ In both, the reference names something the caller already owns and is already au
 
 `imageRef` is still on every `ResultImage`, and at 2.0 it is **required** rather than optional: with `name`, `displayPath`, `available` and `trashed` gone, it is the only field a caller can join this row to its own item with.
 
+### How long a reference may be (3.2)
+
+A `folderRef` and an `imageRef` have at most **870 characters**. A row stores a reference with the user id and `::` in front of it, and the narrowest column that takes one, the folder of a job record, holds 1000: less the widest user id, 128, and the separator, 2, that leaves 870. For a manager whose reference is the base64url of a path, that is a path of 652 bytes in UTF-8. No column had to change. Before 3.2 `Ref` stated 512, and the core did not hold to it: with a GUID user id, a `folderRef` of more than 217 characters was accepted and the search then failed.
+
+A `folderRef` over the bound is answered by `POST /v1/searches` with 400 `invalid_request`, `limit` `maxRefLength` and 870 in `limitValue`, and no search is opened. A declared `imageRef` over it is `rejected` with `invalid_request`, the search goes on with the others, and the result counts the photograph in `totalUncheckedImages` (section 8). `POST /v1/images/gone` still takes a reference of up to 2048 characters: it only looks rows up.
+
 ---
 
 ## 6. Paths and verbs
@@ -229,9 +235,11 @@ Resource manager contract 1.2 let one `userRef` hold several accounts at one man
 
 So `accountRef` is optional on `StartSearchRequest` and reported on `Search` and on `Result`. Three things about it are worth stating plainly, because each of them is a decision:
 
-- **PDM does not know what an account is, and this does not change that.** It never mints one, never parses one and never compares one to anything except itself. The value is kept on the job, copied onto the result, and handed straight back to the manager on every later call about those images. That is the whole of its life here.
+- **PDM does not know what an account is, and this does not change that.** It never mints one, never parses one and never compares one to anything except itself. The value is kept on the job, copied onto the result, and handed straight back to the manager on every later call about those images. Since 3.2 it is also part of the key of a result, compared whole (core-database.md 3).
 - **Absent means the default account**, which is the meaning every call had before there was a field - the account the user connected first, the one a 1.1 call already acted on. That is what makes this a minor rather than a behaviour change.
 - **A ref belonging to nobody is refused, not replaced.** The manager is the only side that can tell, and it answers `forbidden` rather than falling back to the default, because a wrong ref that quietly became the default is a scan of the wrong drive with nothing in any log saying so.
+
+**Each account keeps its own result of a folder (3.2).** Before it, a scan of `root` under a second account deleted the saved result of the first. So the `folderRef` filter of `GET /v1/results` may answer one result per account, and the `resultId` of a search never names the result of another account: until the search has saved its own, it is the one it will replace, of its account or naming none.
 
 A frontend that offers the choice is the manager's own (#250): the account list, the connect flow and the disconnect never touch this API at all, and the only thing that crosses is the ref.
 
@@ -276,6 +284,8 @@ Reading hidden groups needs `results:read` and not a scope of its own, for the s
 Paging counts images, not groups, so the tail of a large group continues on the next page. Such a chunk carries `isPartial: true`, and `totalSize` holds the size of the whole group while `size` is what is on this page.
 
 This is existing behaviour (`DuplicateGroupDto.IsPartial`, `TotalSize`) that the private API never had to explain, because the only client was written alongside it. A third party rendering `images.length` as the group size gets it wrong on exactly the groups that matter most, so it is stated in the contract rather than left to be discovered.
+
+Because pages count images, a client cannot number the groups itself either, so each one carries `groupNumber` (3.2): its place, from 1, in the whole list the request's `visibility` selects, the same on every page a split group is on. It is a place and not a name - after a group is hidden the ones behind it move up - and it is computed from the list the page is cut from, so it costs no query and is never stored.
 
 ### Duplicates while the scan is still running (2.1)
 
@@ -329,7 +339,7 @@ An **imported result reports zero**, having scanned nothing.
 
 ### The photographs a scan did not compare (3.1)
 
-`totalUncheckedImages` on a result counts the photographs the scan left out although the file may be fine: they are over `limits.maxImageBytes`, or their usable bytes never came. Each is counted once, and none of them is in `totalBrokenImages` or `totalUnsupportedImages`. A result with a number there does not answer for the whole folder, so say it beside the groups.
+`totalUncheckedImages` on a result counts the photographs the scan left out although the file may be fine: they are over `limits.maxImageBytes`, their `imageRef` is over the 870 characters of section 5, or their usable bytes never came. Each is counted once, and none of them is in `totalBrokenImages` or `totalUnsupportedImages`. A result with a number there does not answer for the whole folder, so say it beside the groups.
 
 PDM counts them itself, from what became of each declared item, and never adds up what a manager stated. It is zero for an imported result and for one saved before the field existed, where it means nobody counted.
 
@@ -385,7 +395,7 @@ What the list actually gained at 2.2 is the point of the issue: **HEIC and HEIF*
 
 ### Nothing is written to disk, which is what makes the limits real
 
-The bytes go into a pooled buffer that the content hash and the decoder both read (#260). There is no staging file, so `limits.maxImageBytes` is a hard ceiling rather than a policy: one enormous image is refused and the process is not.
+The bytes go into a pooled buffer that the content hash and the decoder both read (#260). No staging file is written to embed an image (the one copy is of a RAW file the core can read only through libraw, for as long as that takes), so `limits.maxImageBytes` is a hard ceiling rather than a policy: one enormous image is refused and the process is not.
 
 The hash is taken as the bytes pass and closed only when the declared length has arrived, so **a transfer that stops halfway fails that image** and the hash of half a photograph can never become a cache key. Where the declaration named a `sizeBytes` or a `contentHash`, both are checked on arrival; a disagreement is `content_mismatch`, the image fails, and the caller may re-read and send it again unless the walk is closed and nothing else is owed.
 
@@ -511,7 +521,7 @@ An exported document names nobody: its `path` and `sourceDirectory` carry the re
 
 An imported result is told from a scan and has ids of its own. The import mints every `groupId` and `imageId` and reads none from the document, which may come from a result stored beside it; `imageRef` stays as the document declares it, a `Ref` or not. `origin` is `import` for a result with no stored folder reference. `completedAt` of the document is kept and says nothing about the origin.
 
-The `folderRef` of an import names no folder to scan. It is the label where that is a `Ref` already, and otherwise `import~` and the base64url SHA-256 of the label, so a label with a space, a slash or a colon still answers a value the contract allows, the same every time. It is composed on each read and never stored, and the `folderRef` filter of `GET /v1/results` finds an import by it, not by a raw label that is no `Ref`. `POST /v1/imports/validate` answers the `folderRef` and `displayLabel` the imported result will answer. The `displayLabel` of a result, of a scan too, is cut to 256 characters; the export writes the whole label.
+The `folderRef` of an import names no folder to scan. It is the label where that is a `Ref` of at most 512 characters already, shorter than a `Ref` may be so that an import stored before 3.2 goes on answering the value it had, and otherwise `import~` and the base64url SHA-256 of the label, so a label with a space, a slash or a colon still answers a value the contract allows, the same every time. It is composed on each read and never stored, and the `folderRef` filter of `GET /v1/results` finds an import by it, not by a raw label that is not answered as it is. `POST /v1/imports/validate` answers the `folderRef` and `displayLabel` the imported result will answer. The `displayLabel` of a result, of a scan too, and of a search is cut to 256 characters; the export writes the whole label.
 
 Known limits:
 
@@ -753,6 +763,8 @@ One thing in that minor is a defect fixed rather than a field added, so it is wo
 
 **3.1 adds two counts of what a scan left out**, beside the sign-in of section 21: `totalUncheckedImages` on a result (section 8) and `undeliveredTotal` on `complete` (section 9). Both are optional fields.
 
+**3.2 widens `Ref`** from 512 to 870 characters (section 5) and describes `limit` and `limitValue` on `Problem`. It also keeps one result of a folder per account (section 7), a change of behaviour with no new field, and adds the optional `groupNumber` to a group of a result (section 8). A photograph refused for the length of its reference is counted in `totalUncheckedImages`, and `notices` says `reference_too_long`. No operation and no scope.
+
 **3.0 removes the one thing a caller could say, and adds nothing** (#318): `POST /v1/events`, `events:publish`, the four kinds and the two limits that bounded them. The operation was a relay into a notification channel that had had no subscriber since #251, and only one of its kinds did anything besides relaying - a number 2.3's `expectedTotal` already carries on a call the caller is making anyway. Section 19 has the record and history.md has the decision.
 
 **`PDM-Core-Version` negotiates inside the 3.x major only.** A client asking for a 2.x or 1.x minor is refused with `400 unsupported_core_version` naming both sides, rather than served an API that has none of the operations it was written against. `CoreApiVersion.OldestSupported` is `3.0` and does not follow the served minor: a major starts its own window, and within one the floor moves only for a defect that cannot be fixed additively.
@@ -887,7 +899,7 @@ The user half of the question was already right and is worth stating so nobody r
 
 `search_ended` **names the search and does not carry its result**. The result id is written by the transaction that persists the grouping, so a message that carried one would be reporting a row rather than an event - and #130 is the memory of what happens when a completion announcement races that write. Read the search; the result id is on it.
 
-A cancellation is the ending nothing else reports. A cancelled run unwinds on an `OperationCanceledException` and broadcasts nothing on its way out, so the store forgets its reading (#228) - and to a subscriber that is news, not silence.
+A cancellation is the ending nothing else reports. A cancelled run unwinds on an `OperationCanceledException` and broadcasts no reading of its end, so it has the store forget its last one (#228) - and to a subscriber that is news, not silence. The search is stored as `cancelled` by then, and the next one of the same user and manager has not begun: search-progress.md, "When the next search may start".
 
 `search_groups` is the same division one step earlier, and section 8 has the reasoning. It says how many groups and how many images a running search has formed; the groups are read with `GET /v1/searches/{searchId}/groups`. A message carrying the grouping itself would put a scan's worth of payload on the one channel whose whole design is that nothing is buffered for a subscriber that is not connected.
 

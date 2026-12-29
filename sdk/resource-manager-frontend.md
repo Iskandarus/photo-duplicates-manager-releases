@@ -326,7 +326,7 @@ So a flow has **two shapes and the page does not try to tell them apart**. With 
 
 The `accountRef` is contract 1.2's and is the manager's own opaque value - like `imageRef` and `folderRef`, and unlike `userRef`, which names a user. Three things about how a choice is made:
 
-- **The choice rides the session.** It is where a new scan runs and what a read that names no account uses. A call about a result names the account of the result instead (section 5.3). The search page's folder picker and the live groups of a running scan name none, and neither does `/workspace/roots`, which has no field for it.
+- **The choice rides the session.** It is where a new scan runs and what a read that names no account uses. A call about a result names the account of the result instead (section 5.3), and the previews and descriptions of a running scan's live tiles name the account of that scan (`Search.accountRef`), whatever is chosen meanwhile. A search that names no account, and a manager without accounts, ask without one. The search page's folder picker names none, and neither does `/workspace/roots`, which has no field for it.
 - **A scan always names its account to the core**: the chosen one, else the first linked one, else none.
 - **A ref belonging to nobody is refused, not replaced.** `POST /workspace/accounts/select` checks it against this user's own links and answers `forbidden` otherwise, and the refusal leaves the session working in nothing rather than in something else. That is contract 1.2's rule, enforced where a person actually chooses.
 - **A choice whose account has gone is forgotten on read.** Somebody disconnecting a link in another tab would otherwise leave a session pointing at it, and the next scan would be refused three services down.
@@ -374,6 +374,8 @@ The accounts are read when the result page opens, again after a file action is r
 **A saved result on the search page** says `account.gone` when the account it names is not linked, and which account it was scanned under when it is. It says nothing about an account for a result that names none.
 
 A manager without accounts (`auth.kind` `none`) reads no accounts, sends no `accountRef` and holds nothing, even for a result that names one.
+
+A running scan does the same for its live tiles: their previews and descriptions are read under the account the search names, not the chosen one. The descriptions already known are forgotten when another search is followed, because they are kept by reference alone and a reference means another file under another account.
 
 ---
 

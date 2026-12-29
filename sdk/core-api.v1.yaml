@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: PDM Core API
-  version: 3.1.0
+  version: 3.2.0
   summary: >-
     What a resource manager's backend calls on Photo Duplicates Manager to drive the engine, to
     feed it the images its own walk found, and to be told where the work stands.
@@ -292,8 +292,12 @@ paths:
         is the one search parameter a user actually chooses, so it is the one this API accepts.
 
         On success the search eventually produces a result keyed by
-        (user, resource manager, `folderRef`). Running a second search over the same folder replaces
-        that result.
+        (user, resource manager, `folderRef`, `accountRef`). Running a second search over the same
+        folder under the same account replaces that result and no other, so a folder scanned under
+        two accounts has two results. A scanned result that names no account is replaced by a search
+        that names none, or by the first search of its folder under an account that has no result there
+        yet. Before 3.2 the account was not part of the key, and a search under one account replaced
+        the result of another.
       parameters:
         - $ref: '#/components/parameters/CoreVersion'
         - $ref: '#/components/parameters/RequestId'
@@ -408,7 +412,8 @@ paths:
           whose photographs they are and has the rest locally.
         - **Paging counts images, exactly as it does on a result.** A group that does not fit is
           split, the chunk carries `isPartial`, and `totalSize` holds the whole - so one rendering
-          serves both pages.
+          serves both pages. A live group carries no `groupNumber`: each snapshot replaces the one
+          before it, so a group has no lasting place in it.
 
         The set a caller watches appear is the set the saved result contains, plus whatever the last
         batch added: both are built from the same pairs, and the last snapshot is taken before the
@@ -870,7 +875,9 @@ paths:
         - name: folderRef
           in: query
           required: false
-          description: 'Narrow to the results that answer this `folderRef`: that of a scanned folder, and an import that answers the same value.'
+          description: >-
+            Narrow to the results that answer this `folderRef`: that of a scanned folder, one for each
+            account it was scanned under, and an import that answers the same value.
           schema:
             $ref: '#/components/schemas/Ref'
         - $ref: '#/components/parameters/Page'
@@ -962,7 +969,8 @@ paths:
         - **A group can be split across pages.** Paging counts images, not groups, so the tail of a
           large group continues on the next page. Such a chunk carries `isPartial: true` and
           `totalSize` holds the size of the whole group. A client that renders `images.length` as
-          the group size will be wrong on exactly the groups that matter most.
+          the group size will be wrong on exactly the groups that matter most. `groupNumber` is the
+          same on every page the group is on.
         - **Nothing here is re-checked, because there is nobody to ask.** In 1.x serving this page
           called the resource manager for batch metadata, so a photo deleted outside PDM since the
           scan came back `available: false` rather than as a broken tile. PDM makes no such call
@@ -2061,11 +2069,15 @@ components:
     Ref:
       type: string
       minLength: 1
-      maxLength: 512
+      maxLength: 870
       pattern: '^(?!\.{1,2}$)[A-Za-z0-9._~-]+$'
       description: |
         An opaque reference minted by a resource manager: a `folderRef` or an `imageRef`. PDM stores
         it, hands it back verbatim and never parses one.
+
+        At most 870 characters since 3.2, and 512 before it. A `folderRef` over the bound is refused
+        with `invalid_request`, `limit` `maxRefLength` and the bound in `limitValue`; a declared
+        `imageRef` over it is `rejected` with `invalid_request` and the search goes on.
 
         `.` and `..` are excluded, which 1.x did not exclude. It is a tightening, which only a major
         may do, and it is worth doing now that an `imageRef` appears in a path segment on the
@@ -2413,8 +2425,8 @@ components:
           $ref: '#/components/schemas/Ref'
           description: >-
             The scan root, as the caller's own picker produced it. PDM never walks it and never
-            parses it: it is the key a result is stored under and replaced on, and it is handed back
-            unchanged on every read.
+            parses it: together with `accountRef` it is the key a result is stored under and replaced
+            on, and it is handed back unchanged on every read.
         displayLabel:
           type: string
           maxLength: 256
@@ -2432,7 +2444,8 @@ components:
             Opaque here in the strongest sense: PDM never mints one, never parses one and has no
             idea what an account is. It is minted by the resource manager (resource manager contract
             1.2), kept on the search and on the result it produces, and handed back to that manager
-            on every later call about those images - which is the whole of what PDM does with it.
+            on every later call about those images. Since 3.2 PDM also compares it, whole, to keep one
+            result per account.
 
             Absent means the default account, which is the one every call made before there was a
             choice already acted on. A value the resource manager does not recognise is that
@@ -2478,7 +2491,10 @@ components:
           $ref: '#/components/schemas/SearchProgress'
         resultId:
           $ref: '#/components/schemas/Id'
-          description: Present once there is something to read. Set before `status` reaches `completed`.
+          description: >-
+            Present once there is something to read. Set before `status` reaches `completed`. Until
+            this search has saved its own result it is the one this search will replace: that of the
+            same account, or one that names no account. It is never the result of another account.
         resumedFromSearchId:
           $ref: '#/components/schemas/Id'
         credits:
@@ -2514,7 +2530,8 @@ components:
           type: array
           description: >-
             Non-fatal things a user should be told about this scan: images refused for being over
-            `limits.maxImageBytes`, declared items whose bytes never arrived, an upload abandoned
+            `limits.maxImageBytes`, images refused for an `imageRef` longer than a `Ref`
+            (`reference_too_long`), declared items whose bytes never arrived, an upload abandoned
             part-way. Stable machine codes, localised by the client. In 1.x they described a
             resource manager PDM had queried; they describe the ingest PDM actually saw now, which
             is the only thing it can honestly report on.
@@ -2680,9 +2697,9 @@ components:
           $ref: '#/components/schemas/Ref'
           description: >-
             The folder of the scan, as the resource manager declared it. For a result whose `origin`
-            is `import` it names no folder to scan: it is the label where that is a `Ref` already,
-            and otherwise `import~` and a hash of the label, the same for the same label. Show
-            `displayLabel` instead.
+            is `import` it names no folder to scan: it is the label where that is a `Ref` of at most
+            512 characters already, and otherwise `import~` and a hash of the label, the same for the
+            same label. Show `displayLabel` instead.
         displayLabel:
           type: string
           maxLength: 256
@@ -2734,8 +2751,10 @@ components:
           minimum: 0
           description: >-
             Photographs this scan did not compare although the file may be fine: they are over
-            `limits.maxImageBytes`, or their usable bytes never came. Each is counted once, and none
-            of them is in `totalBrokenImages` or `totalUnsupportedImages`.
+            `limits.maxImageBytes`, their `imageRef` is longer than a `Ref`, or their usable bytes
+            never came. Each is counted once, and none of them is in `totalBrokenImages` or
+            `totalUnsupportedImages`. A declared item without an `imageRef` names no photograph and
+            is not counted.
 
 
             PDM counts them itself and never adds up what a manager stated. Zero for an imported
@@ -2900,6 +2919,15 @@ components:
       properties:
         groupId:
           $ref: '#/components/schemas/Id'
+        groupNumber:
+          type: integer
+          minimum: 1
+          description: >-
+            The place of the group, from 1, in the whole list the request's `visibility` selects, and
+            not only on this page. Every chunk of a split group carries the same number. It is a place
+            and not a name: hiding, showing or removing a group moves the groups after it, so keep
+            `groupId` to find a group again. Absent from a core before 3.2, and it cannot be told
+            from one page then, because pages are counted in images.
         hidden:
           type: boolean
         images:
@@ -3264,9 +3292,10 @@ components:
             | `rejected` | this item will not be part of the search | read `error`, and do not send bytes |
 
             A `rejected` item is refused for one of three reasons and the code says which:
-            `invalid_request` for a reference PDM cannot address, `payload_too_large` for a declared
-            size over `limits.maxImageBytes`, and `unsupported_format` for a media type naming an
-            image format this deployment cannot decode.
+            `invalid_request` for a reference that is missing or longer than a `Ref`,
+            `payload_too_large` for a declared size over `limits.maxImageBytes`, and
+            `unsupported_format` for a media type naming an image format this deployment cannot
+            decode.
 
             `cached` and `rejected` are not the same answer with different reasons, and conflating
             them is the mistake worth naming: one means the image is in the search and finished, the
@@ -3934,6 +3963,18 @@ components:
         retryAfterSeconds:
           type: integer
           minimum: 0
+        limit:
+          type: string
+          maxLength: 64
+          description: >-
+            Which bound the request is over: `maxRefLength` with `invalid_request`, or a name of
+            `limits` on `GET /v1/capabilities` with `payload_too_large`. Absent when no bound is the
+            reason.
+        limitValue:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The value of the bound `limit` names.
         heldBytes:
           type: integer
           format: int64
