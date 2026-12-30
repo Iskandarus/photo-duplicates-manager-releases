@@ -17,6 +17,7 @@ pdm-resource-manager-sdk-3.0.0.zip     core API 3.0, first publication
 pdm-resource-manager-sdk-3.0.1.zip     the same contract, a clearer guide
 pdm-resource-manager-sdk-3.1.0.zip     core API 3.1: a device may sign in with a code
 pdm-resource-manager-sdk-3.2.0.zip     core API 3.2: a reference may have 870 characters, a result per account
+pdm-resource-manager-sdk-3.3.0.zip     core API 3.3: a page of a result holds whole groups
 ```
 
 The first two numbers are the **core API version**, which is what your client negotiates with the `PDM-Core-Version` header on every request; the third counts re-publications of the same contract and means nothing to a client. A `.sha256` sits beside the zip.
@@ -28,10 +29,10 @@ PDM's own source is private, so what is in that zip is the whole of what an impl
 There is nothing to install in order to *write* a manager: it is an HTTP client of the contract, in whatever language you like. There is one tool worth having in order to *check* one, and it is **on the same release, under the same number**:
 
 ```text
-pdm-harness-3.2.0-win-x64.zip          one self-contained file, nothing to install
-pdm-harness-3.2.0-linux-x64.tar.gz
-pdm-harness-3.2.0-osx-arm64.tar.gz
-pdm-harness-3.2.0-osx-x64.tar.gz
+pdm-harness-3.3.0-win-x64.zip          one self-contained file, nothing to install
+pdm-harness-3.3.0-linux-x64.tar.gz
+pdm-harness-3.3.0-osx-arm64.tar.gz
+pdm-harness-3.3.0-osx-x64.tar.gz
 ```
 
 `pdm-harness` plays the core on a loopback port and tells you what your manager got wrong; section 11a below says what it is for and [`manager-harness.md`](manager-harness.md) is the whole of it. One version covers both halves on purpose - a tool and a guide out of one release cannot disagree about which contract they describe. On macOS and Linux, `chmod +x pdm-harness` after unpacking. (There used to be a different tool, `pdm-conformance`, which checked a manager against the contract it *served*. It went with that contract - see [`resource-manager-api.md`](resource-manager-api.md).)
@@ -169,7 +170,7 @@ The balance is on the answer to every batch, on `GET /core/v1/searches/{id}`, an
 
 **Say how many you will not send.** Count the images PDM answered `needsContent` that you could not deliver (the file is gone, your service refuses it for good, your attempts are used up) and send the number as `undeliveredTotal` (3.1). Leave out the ones PDM answered `rejected`. Without it the search waits for them, up to `limits.ingestPartialSeconds` after this call; with it the search goes on as soon as no more than that number is owed.
 
-The result counts what was left out as `totalUncheckedImages`: these, the files over `limits.maxImageBytes`, and the photographs whose `imageRef` is over 870 characters. Show it beside the groups, because a result with a number there does not answer for the whole folder. A photograph answered `cached` whose embedding disappears before the scan reads it is not in it.
+The result counts what was left out as `totalUncheckedImages`: these, the files over `limits.maxImageBytes`, the photographs whose `imageRef` is over 870 characters, and the ones PDM could not process. Show it beside the groups, because a result with a number there does not answer for the whole folder.
 
 ### Resuming, and what PDM cannot hand back
 
@@ -198,6 +199,8 @@ A tile costs you one preview from your own source and a page costs you one metad
 A scan of a hundred thousand photographs runs for a long time, and duplicates exist long before a result does. `GET /core/v1/searches/{searchId}/groups` answers with the groups the running search has formed so far, in the same paged shape a finished result's page has, and `search_groups` on the stream says when there is more to read.
 
 Three things to know before you draw it. It is a **snapshot and not an accumulation**: each one replaces its predecessor, so re-reading never double-counts and a dropped message costs nothing. Its `groupId` is **stable across the snapshots of one search and is not the identifier the saved result will carry** - use it to key your rendering and for nothing else. And an **empty page is an ordinary answer**: before the grouping stage, after it, and once the result is written there are no live groups, so when the search ends you switch to `GET /core/v1/results/{resultId}/groups` rather than treating the empty page as a scan that found nothing.
+
+**Page both by `totalPages`, and honour `isPartial`.** The version PDM served, which its `PDM-Core-Version` response header states, decides what a page holds. Served as 3.3, a page holds whole groups, so it can hold more photographs than `pageSize`, and dividing `totalItems` by `pageSize` misses the last groups. Served as 3.0 to 3.2, a page may cut a group and says so with `isPartial`. **Sending 3.3 does not rule the second kind out**: a deployment older than 3.3 answers every client with it. So never choose which photographs of a group to delete while `isPartial` is true, because the rest of the group is on another page. The table is in [`core-api.md`](core-api.md) section 8.
 
 ---
 
@@ -233,7 +236,7 @@ Nothing about that path is required. A manager whose frontend is opened somewher
 
 ## 10. Versioning
 
-`PDM-Core-Version` on every request says what you were built against; PDM answers with what it served. A minor is additive and is negotiated down to the older side. A **major** is refused rather than degraded, with both versions named - so a client written against an earlier major gets a diagnosis and not a mystery. This deployment serves 3.2; a client asking for 1.x or 2.x is answered `400 unsupported_core_version` naming both sides.
+Send `PDM-Core-Version` on every request with the version you were built against; PDM answers with what it served. The minor is negotiated down to the older side: an older manager keeps the behaviour of the version it names, and a manager newer than the deployment gets the deployment's own minor, with the behaviour of that minor, so keep handling what an older core answers. **Without the header you get the newest behaviour the deployment has**, and that is not only new fields: on a 3.3 deployment it includes pages of whole groups, where a client that divides `totalItems` by `pageSize` never reads the last groups. A **major** is refused rather than degraded, with both versions named - so a client written against an earlier major gets a diagnosis and not a mystery. This deployment serves 3.3; a client asking for 1.x or 2.x is answered `400 unsupported_core_version` naming both sides.
 
 The rules are [`version-compatibility.md`](version-compatibility.md), and every change is in [`contracts/CHANGELOG.md`](CHANGELOG.md), whose second column is written for an implementer who does nothing.
 

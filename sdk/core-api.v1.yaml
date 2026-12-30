@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: PDM Core API
-  version: 3.2.0
+  version: 3.3.0
   summary: >-
     What a resource manager's backend calls on Photo Duplicates Manager to drive the engine, to
     feed it the images its own walk found, and to be told where the work stands.
@@ -54,9 +54,10 @@ info:
 
     - Paths are relative to the core API root recorded on the deployment. `/v1` is the prefix and
       **it did not move at 2.0**: a path prefix exists so two majors can be served side by side,
-      and there is no overlap to run here - nothing outside this repository implements this API,
-      and nothing could have. What a deployment speaks is read from `PDM-Core-Version`,
-      which refuses a major it does not speak with `400 unsupported_core_version` naming both.
+      and there was no overlap to run then - nothing outside this repository implemented this API,
+      and nothing could have, because the SDK was first published at 3.0. What a deployment
+      speaks is read from `PDM-Core-Version`, which refuses a major it does not speak with
+      `400 unsupported_core_version` naming both.
       Section 13 of `docs/core-api.md` is the whole argument.
     - **No `:` and no `.` in any path.** It was the brokered channel's grammar - a guest-supplied
       path was constrained to `^(/[A-Za-z0-9_~-]+)+$` - and the broker went with the protocol that
@@ -410,10 +411,12 @@ paths:
           per image; no `imageId`, because PDM has not minted one yet, and nothing readable, because
           it keeps none. The frontend that draws these tiles belongs to the manager
           whose photographs they are and has the rest locally.
-        - **Paging counts images, exactly as it does on a result.** A group that does not fit is
-          split, the chunk carries `isPartial`, and `totalSize` holds the whole - so one rendering
-          serves both pages. A live group carries no `groupNumber`: each snapshot replaces the one
-          before it, so a group has no lasting place in it.
+        - **A page is filled exactly as a page of a result is** (`GET /v1/results/{resultId}/groups`),
+          so one rendering serves both. Served as 3.3 or later it holds whole groups and may hold more
+          images than `pageSize`; served as 3.0 to 3.2 it holds at most `pageSize` images and may cut
+          a group. The `PDM-Core-Version` response header states which. Read `page.totalPages`, never
+          divide `totalItems`, and honour `isPartial`. A live group carries no `groupNumber`:
+          each snapshot replaces the one before it, so a group has no lasting place in it.
 
         The set a caller watches appear is the set the saved result contains, plus whatever the last
         batch added: both are built from the same pairs, and the last snapshot is taken before the
@@ -963,14 +966,24 @@ paths:
         query with `IsHidden` flipped, and shipping them as two routes with two response shapes is
         how the two drift; `visibility` is one parameter on one collection.
 
-        Two behaviours a third party will otherwise get wrong, both inherited from the current
-        paging and both stated here because they are visible in the payload:
+        Three behaviours a third party will otherwise get wrong, stated here because they are visible
+        in the payload:
 
-        - **A group can be split across pages.** Paging counts images, not groups, so the tail of a
-          large group continues on the next page. Such a chunk carries `isPartial: true` and
-          `totalSize` holds the size of the whole group. A client that renders `images.length` as
-          the group size will be wrong on exactly the groups that matter most. `groupNumber` is the
-          same on every page the group is on.
+        - **Served as 3.3 or later, a page holds whole groups.** It takes groups in the order of the
+          list while their images fit in `pageSize`. The first group that does not fit begins the
+          next page, and no group behind it is pulled forward. A group larger than `pageSize` is
+          alone on a page of its own, whole, so a page can hold more images than `pageSize`. Walk
+          the pages from 1 to `page.totalPages` and never divide `totalItems` by `pageSize`: 1000
+          groups of two at 25 are 84 pages, where the division gives 80.
+        - **A call served as 3.0 to 3.2 gets pages that may cut a group.** The version served
+          decides, and the `PDM-Core-Version` response header states it: 3.0 to 3.2 is served to a
+          client that sends it, and to every client, on 3.3 or with no header too, by a core older
+          than 3.3. Every page but the last holds exactly `pageSize` images, and the tail of a group
+          continues on the next page. Such a part carries `isPartial: true`, `totalSize` holds the
+          size of the whole group and `groupNumber` (3.2) is the same on every page the group is on.
+          A client that may meet an older core honours `isPartial` whatever version it sends: one
+          that takes a part for the whole group shows a wrong size, and can choose photographs to
+          delete out of a part of a group.
         - **Nothing here is re-checked, because there is nobody to ask.** In 1.x serving this page
           called the resource manager for batch metadata, so a photo deleted outside PDM since the
           scan came back `available: false` rather than as a broken tile. PDM makes no such call
@@ -1853,12 +1866,17 @@ components:
       in: header
       required: false
       description: >-
-        The `MAJOR.MINOR` this client was built against. PDM serves
-        `min(its own minor, this value)` and refuses a different major with
-        `400 unsupported_core_version` naming both. Absent means the client accepts whatever the
-        deployment serves, which is safe **within** a major, because minors are additive - across
-        one it is not, and since `/v1` did not move at 2.0 the header is the only thing that says
-        which one a deployment speaks. Send it. The response always states what was served.
+        The `MAJOR.MINOR` this client was built against. PDM serves `min(its own minor, this value)`
+        and refuses a different major with `400 unsupported_core_version` naming both. **Always send
+        it.** A client older than the deployment then keeps the behaviour of the version it names,
+        for the life of the major. A client newer than the deployment gets the deployment's own
+        minor with the behaviour of that minor: a client on 3.3 gets pages that may cut a group from
+        a core before 3.3. Absent means the newest behaviour the deployment has, which is not safe
+        even within a major: a minor may change what an existing field holds in the calls served as
+        it or a later one. Served as 3.3 a page of groups holds whole groups, so a client that sends
+        no header and divides `totalItems` by `pageSize` never reads the last groups. Across a major
+        it is a different API, and since `/v1` did not move at 2.0 the header is the only thing that
+        says which one a deployment speaks. The response always states what was served.
       schema:
         $ref: '#/components/schemas/CoreVersionString'
 
@@ -1891,7 +1909,10 @@ components:
       required: false
       description: >-
         Items per page, capped at `limits.maxPageSize`. Over the cap is a 400, not a silent clamp -
-        a client that asked for 500 and got 100 without being told will page wrongly.
+        a client that asked for 500 and got 100 without being told will page wrongly. On both
+        `/groups` operations it counts images. Served as 3.3 or later it is what a page is filled up
+        to rather than a bound: a group larger than it is alone on a page of its own, whole. Served
+        as 3.0 to 3.2 it is a bound, and a page may cut a group.
       schema:
         type: integer
         minimum: 1
@@ -2103,7 +2124,7 @@ components:
     CoreVersionString:
       type: string
       pattern: '^[1-9][0-9]*\.[0-9]+$'
-      description: '`MAJOR.MINOR`. The major is also in the path.'
+      description: '`MAJOR.MINOR`. The path does not state the major: `/v1` did not move at 2.0.'
       examples:
         - '1.0'
 
@@ -2751,10 +2772,11 @@ components:
           minimum: 0
           description: >-
             Photographs this scan did not compare although the file may be fine: they are over
-            `limits.maxImageBytes`, their `imageRef` is longer than a `Ref`, or their usable bytes
-            never came. Each is counted once, and none of them is in `totalBrokenImages` or
-            `totalUnsupportedImages`. A declared item without an `imageRef` names no photograph and
-            is not counted.
+            `limits.maxImageBytes`, their `imageRef` is longer than a `Ref`, their usable bytes
+            never came, or their processing failed. Each is counted once, and none of them is in
+            `totalBrokenImages` or `totalUnsupportedImages`. A declared item without an `imageRef`
+            names no photograph and is not counted. Neither is a `cacheOnly` item whose processing
+            failed, because it is part of no result.
 
 
             PDM counts them itself and never adds up what a manager stated. Zero for an imported
@@ -2822,7 +2844,7 @@ components:
 
     SearchGroup:
       type: object
-      description: One live duplicate group, or the part of it that fits on this page.
+      description: One live duplicate group, or the part of it on this page when `isPartial` is true.
       required: [groupId, images, size]
       additionalProperties: false
       properties:
@@ -2842,19 +2864,24 @@ components:
         size:
           type: integer
           minimum: 1
-          description: Images in this chunk. Equal to `images.length`.
+          description: >-
+            Images of the group on this page. Equal to `images.length`. Served as 3.3 or later it
+            equals `totalSize` and may be greater than `pageSize`.
         totalSize:
           type: integer
           minimum: 1
           description: >-
-            Images in the whole group. Greater than `size` when the group is split across pages, and
-            required whenever `isPartial` is true.
+            Images in the whole group. Equal to `size` unless the page cuts the group, which happens
+            only in a call served as 3.0 to 3.2. It is greater than `size` then, and required whenever
+            `isPartial` is true.
         isPartial:
           type: boolean
           default: false
           description: >-
-            This chunk is the head or the continuation of a group that does not fit on one page.
-            Rendering `size` as the group size is wrong whenever this is true.
+            The page holds a part of the group and not all of it. It can be true only in a call
+            served as 3.0 to 3.2, which a client on 3.3 or with no header gets too from a core
+            before 3.3. Rendering `size` as the group size is wrong whenever it is true, and so is
+            choosing which images of the group to delete.
       if:
         properties:
           isPartial:
@@ -2924,7 +2951,7 @@ components:
           minimum: 1
           description: >-
             The place of the group, from 1, in the whole list the request's `visibility` selects, and
-            not only on this page. Every chunk of a split group carries the same number. It is a place
+            not only on this page. Every part of a group that pages cut carries the same number. It is a place
             and not a name: hiding, showing or removing a group moves the groups after it, so keep
             `groupId` to find a group again. Absent from a core before 3.2, and it cannot be told
             from one page then, because pages are counted in images.
@@ -2939,21 +2966,25 @@ components:
           type: integer
           minimum: 1
           description: >-
-            Images in this chunk. Equal to `images.length` - stated so a conformance suite can
-            assert the two never contradict.
+            Images of the group on this page. Equal to `images.length` - stated so a conformance suite
+            can assert the two never contradict. Served as 3.3 or later it equals `totalSize` and may
+            be greater than `pageSize`.
         totalSize:
           type: integer
           minimum: 1
           description: >-
-            Images in the whole group. Greater than `size` when the group is split across pages, and
-            required whenever `isPartial` is true - see the `if/then` below.
+            Images in the whole group. Equal to `size` unless the page cuts the group, which happens
+            only in a call served as 3.0 to 3.2. It is greater than `size` then, and required whenever
+            `isPartial` is true - see the `if/then` below.
         isPartial:
           type: boolean
           default: false
           description: >-
-            This chunk is the continuation or the head of a group that does not fit on one page.
-            Rendering `size` as the group size is wrong whenever this is true, which is why the
-            correct number cannot be optional here.
+            The page holds a part of the group and not all of it. It can be true only in a call
+            served as 3.0 to 3.2, which a client on 3.3 or with no header gets too from a core
+            before 3.3. Rendering `size` as the group size is wrong whenever it is true, which is
+            why the correct number cannot be optional here, and so is choosing which images of the
+            group to delete.
       if:
         properties:
           isPartial:
@@ -3051,6 +3082,10 @@ components:
         totalPages:
           type: integer
           minimum: 0
+          description: >-
+            Pages in the collection at this `pageSize`; 0 when it is empty. Read it and never divide
+            `totalItems` by `pageSize`: served as 3.3 or later a page of groups holds whole
+            groups, so there can be more pages than the division gives, or fewer.
         totalItems:
           type: integer
           minimum: 0

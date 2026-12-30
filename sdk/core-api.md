@@ -188,7 +188,7 @@ A `folderRef` over the bound is answered by `POST /v1/searches` with 400 `invali
 
 ## 6. Paths and verbs
 
-Paths are `/v1/...` under the deployment's core API root. The major version is in the path; the minor is negotiated per request.
+Paths are `/v1/...` under the deployment's core API root. The prefix did not move with the major (section 13); the major and the minor are both read from `PDM-Core-Version`, and the minor is negotiated per request.
 
 **No `:` and no `.` in any path.** It was the brokered channel's grammar: a guest-supplied path was constrained to `^(/[A-Za-z0-9_~-]+)+$`, with dots excluded from the class rather than filtered afterwards, so a dot segment could not be expressed at all. The broker is gone and the rule stays - every path here was written to it, a segment reads better than a verb suffix in a router and in a log, and there is no benefit to having two spellings. So `/v1/images/gone`, not `/v1/images:gone`, and the `resource:verb` style the resource manager contract used is still not used here.
 
@@ -279,13 +279,33 @@ An ended walk may still be owed bytes it asked for, and the search waits for the
 
 Reading hidden groups needs `results:read` and not a scope of its own, for the same reason: they are the same rows, and a separate scope would imply a separation the data does not have.
 
-### A group can be split across pages
+### A page holds whole groups when the call is served as 3.3
 
-Paging counts images, not groups, so the tail of a large group continues on the next page. Such a chunk carries `isPartial: true`, and `totalSize` holds the size of the whole group while `size` is what is on this page.
+`pageSize` counts images, and a page is one of two kinds. The version **served** decides which, and not the version the client sent; the `PDM-Core-Version` response header states it. The groups of a running search are paged by the same function, `GroupPaging`, and follow the same table:
 
-This is existing behaviour (`DuplicateGroupDto.IsPartial`, `TotalSize`) that the private API never had to explain, because the only client was written alongside it. A third party rendering `images.length` as the group size gets it wrong on exactly the groups that matter most, so it is stated in the contract rather than left to be discovered.
+| The client sends | A core before 3.3 | A core on 3.3 |
+| --- | --- | --- |
+| 3.0 to 3.2 | Pages that may cut a group. Served: the older of the two versions | Pages that may cut a group. Served: the version the client sent |
+| 3.3 | Pages that may cut a group. Served: the core's own version | Whole groups. Served: 3.3 |
+| A later 3.x | Pages that may cut a group. Served: the core's own version | Whole groups. Served: 3.3 |
+| No header | Pages that may cut a group. Served: the core's own version | Whole groups. Served: 3.3 |
 
-Because pages count images, a client cannot number the groups itself either, so each one carries `groupNumber` (3.2): its place, from 1, in the whole list the request's `visibility` selects, the same on every page a split group is on. It is a place and not a name - after a group is hidden the ones behind it move up - and it is computed from the list the page is cut from, so it costs no query and is never stored.
+| Served | Images on a page | `isPartial` | `totalPages` |
+| --- | --- | --- | --- |
+| 3.0 to 3.2 | Exactly `pageSize` on every page but the last | true on each part of a group that is cut, false on a whole one | `totalItems` divided by `pageSize`, rounded up |
+| 3.3 or later | Whole groups, so fewer than `pageSize` or more | false | Read it: the division can give another number |
+
+**A page of whole groups** takes the groups in the order of the list while they fit. The first group that does not fit begins the next page, and nothing behind it is pulled forward, so the order never depends on the size of the page. A group larger than the page is alone on a page of its own, whole, however many images it has. 1000 groups of two at 25 make 84 pages, where the division gives 80 and never reads the last groups.
+
+**A large group costs one answer of its own length.** Measured with one imported group of 5000 photographs whose references are 48 characters long, on a Windows desktop that was busy with other work, so the times are rough (Release, App mode, SQLite, the core and the `local` manager as separate processes): the group came whole (5000 images, `isPartial` false, `totalPages` 1) in 1,335,259 bytes at `pageSize` 25 and 50 and 1,335,260 at 100, about 267 bytes a photograph, not compressed, the same from the manager as from the core. Through the manager the first call took 0.6 to 1.9 s and the next ones 0.3 to 1.3 s; from the core directly it took 0.3 to 2.4 s. The three cloud managers were not measured: offline tests with a stand-in core show that each relays such an answer byte for byte.
+
+**A page that cuts a group** says so on the part: `isPartial: true`, with the size of the whole group in `totalSize` and what is on this page in `size`. Rendering `images.length` as the group size is wrong there on exactly the groups that matter most.
+
+**A client that may meet an older core reads `totalPages` and honours `isPartial`, whatever version it sends.** Reading `totalPages` is right on both kinds of page. Dropping `isPartial` because the client is on 3.3 is not: a core before 3.3 answers it with cut pages, and a rule that keeps one photograph of each group and deletes the rest would then choose out of a part of a group.
+
+The kinds differ by the version and not by a field of their own, because an older client that divides would lose groups on the new pages, which section 4.2 of [version-compatibility.md](version-compatibility.md) forbids a minor to do.
+
+Because pages are filled by images, a client cannot number the groups itself either, so each one carries `groupNumber` (3.2): its place, from 1, in the whole list the request's `visibility` selects, the same on every page a cut group is on. It is a place and not a name - after a group is hidden the ones behind it move up - and it is computed from the list the page is taken from, so it costs no query and is never stored.
 
 ### Duplicates while the scan is still running (2.1)
 
@@ -339,11 +359,11 @@ An **imported result reports zero**, having scanned nothing.
 
 ### The photographs a scan did not compare (3.1)
 
-`totalUncheckedImages` on a result counts the photographs the scan left out although the file may be fine: they are over `limits.maxImageBytes`, their `imageRef` is over the 870 characters of section 5, or their usable bytes never came. Each is counted once, and none of them is in `totalBrokenImages` or `totalUnsupportedImages`. A result with a number there does not answer for the whole folder, so say it beside the groups.
+`totalUncheckedImages` on a result counts the photographs the scan left out although the file may be fine: they are over `limits.maxImageBytes`, their `imageRef` is over the 870 characters of section 5, their usable bytes never came, or processing them failed (since 3.3). Each is counted once, and none of them is in `totalBrokenImages` or `totalUnsupportedImages`. A result with a number there does not answer for the whole folder, so say it beside the groups.
 
 PDM counts them itself, from what became of each declared item, and never adds up what a manager stated. It is zero for an imported result and for one saved before the field existed, where it means nobody counted.
 
-Known limit: a photograph answered as `cached` whose embedding disappears before the scan reads it is not counted.
+A photograph answered as `cached` whose embedding disappears before the scan reads it is one whose processing failed. A `cacheOnly` image whose processing failed is not counted, because it is part of no result.
 
 ### Deleting a result is not deleting photos
 
@@ -395,7 +415,7 @@ What the list actually gained at 2.2 is the point of the issue: **HEIC and HEIF*
 
 ### Nothing is written to disk, which is what makes the limits real
 
-The bytes go into a pooled buffer that the content hash and the decoder both read (#260). No staging file is written to embed an image (the one copy is of a RAW file the core can read only through libraw, for as long as that takes), so `limits.maxImageBytes` is a hard ceiling rather than a policy: one enormous image is refused and the process is not.
+The bytes go into a pooled buffer that the content hash and the decoder both read (#260). No staging file is written to embed an image (the only copies are of a RAW file the core can read only through libraw and the native codec's own of a HEIC or AVIF, each for as long as the read takes), so `limits.maxImageBytes` is a hard ceiling rather than a policy: one enormous image is refused and the process is not.
 
 The hash is taken as the bytes pass and closed only when the declared length has arrived, so **a transfer that stops halfway fails that image** and the hash of half a photograph can never become a cache key. Where the declaration named a `sizeBytes` or a `contentHash`, both are checked on arrival; a disagreement is `content_mismatch`, the image fails, and the caller may re-read and send it again unless the walk is closed and nothing else is owed.
 
@@ -478,8 +498,9 @@ Whether this user may delete this file is a question with exactly one correct an
 One operation, and it is the manager reporting rather than requesting: these references no longer exist, so stop naming them.
 
 - **References, not `imageId`s.** The caller has just deleted a file; it holds a reference and no id. Every call is already scoped to (user, registration), so a reference can only reach rows this caller produced.
-- **A reference PDM has never seen is not an error.** Managers delete files that were never in a duplicate group, and reporting them is right rather than wasteful. They come back as `unknownRefs` and the call is a 200, and so is a second report of the same reference.
+- **A reference PDM has never seen is not an error.** Managers delete files that were never in a duplicate group, and reporting them is right rather than wasteful. They come back as `unknownRefs` and the call is a 200, and so is a second report of the same reference, also when the two arrive at once: each counts only what it removed itself, and the other photographs of both go.
 - **A group left with fewer than two images stops being a duplicate group** and goes with them, and the result's aggregates are recomputed. Both are counted in the answer, so a client updates its page without refetching it.
+- **A report is kept whole or not at all.** The photographs, the sizes of their groups and the totals of the result change in one transaction, so no stop leaves a group whose `totalSize` is not the number of photographs it holds. A report cut short, by a stop of the core or by a caller that hangs up, leaves the result whole but still naming the deleted files: sending it again puts that right, and since the built-in managers do not, it lasts until the next scan, as after a report that was refused. A report holds the row of each result it touches from its start, and a scan or an import that replaces a result deletes that row first and leaves its groups to the cascade of the database, so on PostgreSQL the later of the two waits for the earlier and they do not deadlock.
 - **It is not `DELETE /v1/results/{resultId}`.** Deleting what PDM computed is a different act with a different scope, precisely so the two can be granted apart.
 
 A collection operation on one result was the obvious alternative and is wrong. A deleted file is gone from *every* result that names it, and a manager cannot know which results those are without asking - so a per-result shape would have made the caller do a query in order to report a fact.
@@ -555,13 +576,13 @@ Five codes went at 2.0 and none of them can be produced by anything left in this
 
 ## 13. Versioning
 
-`MINOR` negotiated per request through `PDM-Core-Version`. Within a major, a minor may add optional fields, add operations, add enum members and relax constraints; it may not remove or rename anything, make an optional field required, tighten a constraint, or change a status or error code for an existing situation. 2.0 does five of those six, which is what makes it a major.
+`MINOR` negotiated per request through `PDM-Core-Version`. Within a major, a minor may add optional fields, add operations, add enum members and relax constraints; it may not remove or rename anything, make an optional field required, tighten a constraint, or change a status or error code for an existing situation. 2.0 does five of those six, which is what makes it a major. A change of what an existing field holds, where an older reader would mishandle it, is allowed only behind the negotiated minor, with the older behaviour kept for a client that names an older one; the pages of whole groups of 3.3 are the first.
 
 Negotiation runs the opposite way to the resource manager contract, because here PDM is the server:
 
-- A client sends the version it was built against. PDM behaves as `min(its own minor, that value)` and states what it served in the response header.
+- A client sends the version it was built against. PDM behaves as `min(its own minor, that value)` and states what it served in the response header. So a client older than the deployment keeps the behaviour of the version it names, for the life of the major, and a client newer than the deployment gets the deployment's own minor, with the behaviour of that minor.
 - A client asking for a version PDM cannot serve - a different major, or a minor below the floor - gets 400 `unsupported_core_version` naming both.
-- No header means the client accepts whatever the deployment serves. That is safe **within** a major, because minors are additive. Across one it is not, and since the path prefix no longer distinguishes majors, the header is the only thing that does. Send it.
+- No header means the newest behaviour the deployment has, and that is not safe even **within** a major. On a 3.3 deployment it includes pages of whole groups (section 8): a client that sends no header and divides `totalItems` by `pageSize` never reads the last groups. Across a major it is a different API, and since the path prefix no longer distinguishes majors, the header is the only thing that does. Always send it.
 
 ### The `/v1` prefix did not move at 2.0
 
@@ -569,11 +590,11 @@ The major used to be in the path, and at 2.0 it stopped being. That is a deliber
 
 **A path prefix exists so that two majors can be served side by side.** [`version-compatibility.md`](version-compatibility.md) section 3.2 says exactly that - "the path prefix makes an overlap possible - `/v1` and `/v2` are different routes in the same process - so an overlap is what we use" - and then asks for twelve months of it.
 
-**That overlap is not being run here, and is not owed.** Nothing outside this repository implements this API and nothing could have: the SDK is not published (#192 is open), so the only clients of `/core/v1` are the four resource managers built alongside it, updated in the same commit and shipped in the same payload. #197 waived the same window on the same grounds when it withdrew the UI protocol at 1.0. With no second major ever served, a prefix that distinguishes them buys nothing and costs every caller a rewrite of every URL.
+**That overlap is not being run here, and is not owed.** When 2.0 was served nothing outside this repository implemented this API and nothing could have: the SDK was not published before 3.0 (September 2026), so the only clients of `/core/v1` were the four resource managers built alongside it, updated in the same commit and shipped in the same payload. #197 waived the same window on the same grounds when it withdrew the UI protocol at 1.0. With no second major ever served, a prefix that distinguishes them buys nothing and costs every caller a rewrite of every URL.
 
 **What refuses a mismatched major is the header, and it does so better than a 404 would.** A 1.x client that sends `PDM-Core-Version: 1.4` to a 2.0 deployment gets `400 unsupported_core_version` naming both versions - a diagnosis, where a moved prefix would have given it a bare 404 on a path that used to work. The mechanism was always there; 2.0 is the first time it is the only one.
 
-The cost is written down rather than discovered: a caller that sends no header is served whatever the deployment speaks, and across a major that is a different API. Inside this repository every caller sends the header. Outside it there is nobody, which is the same fact this whole subsection rests on, and if that ever stops being true the prefix is the thing to reconsider first.
+The cost is written down rather than discovered: a caller that sends no header is served whatever the deployment speaks, and across a major that is a different API. Inside this repository every caller sends the header. Outside it there was nobody, which is the fact this whole subsection rests on. The SDK has been public since 3.0, so the next major reconsiders the prefix first.
 
 Clients must tolerate additions: an unknown scope in `GET /v1/capabilities` is something they cannot use, not an error; an unknown stage key renders from `label`; an unknown error code is treated as its HTTP status.
 
@@ -765,6 +786,8 @@ One thing in that minor is a defect fixed rather than a field added, so it is wo
 
 **3.2 widens `Ref`** from 512 to 870 characters (section 5) and describes `limit` and `limitValue` on `Problem`. It also keeps one result of a folder per account (section 7), a change of behaviour with no new field, and adds the optional `groupNumber` to a group of a result (section 8). A photograph refused for the length of its reference is counted in `totalUncheckedImages`, and `notices` says `reference_too_long`. No operation and no scope.
 
+**3.3 fills a page with whole groups** on both `/groups` operations. It adds no field, no operation and no scope, and it is the first behaviour that depends on the version served: the table in section 8 says what each client gets from each core. A photograph whose processing failed is counted in `totalUncheckedImages`, whatever version is served.
+
 **3.0 removes the one thing a caller could say, and adds nothing** (#318): `POST /v1/events`, `events:publish`, the four kinds and the two limits that bounded them. The operation was a relay into a notification channel that had had no subscriber since #251, and only one of its kinds did anything besides relaying - a number 2.3's `expectedTotal` already carries on a call the caller is making anyway. Section 19 has the record and history.md has the decision.
 
 **`PDM-Core-Version` negotiates inside the 3.x major only.** A client asking for a 2.x or 1.x minor is refused with `400 unsupported_core_version` naming both sides, rather than served an API that has none of the operations it was written against. `CoreApiVersion.OldestSupported` is `3.0` and does not follow the served minor: a major starts its own window, and within one the floor moves only for a defect that cannot be fixed additively.
@@ -832,7 +855,7 @@ So the operation relayed into nothing. That is a published promise that had quie
 
 **Three of the four had nowhere else to arrive.** The fourth, `enumeration_progress`, also refined the stored progress reading - and 2.3 had already given that number a better door: `expectedTotal` on a declaration (#227), counted by the same walker and carried on a call it is already making. Sending both is one number twice, which is why #276 sent neither: none of the four built-in managers was ever granted `events:publish`.
 
-**No overlap was owed**, on the ground #197 and #278 stood on: no `sdk-v*` tag has been cut, so the bundle #192 built has never left this repository and no 2.x client can exist outside it. It is the last version that will be true of. The changelog row says so rather than leaving it to be inferred, which is the rule section 3.2 of [version-compatibility.md](version-compatibility.md) sets.
+**No overlap was owed**, on the ground #197 and #278 stood on: no `sdk-v*` tag had been cut when 3.0 was declared, so the bundle #192 built had never left this repository and no 2.x client could exist outside it. 3.0 is the last version that was true of. The changelog row says so rather than leaving it to be inferred, which is the rule section 3.2 of [version-compatibility.md](version-compatibility.md) sets.
 
 ### What answers each kind now
 
