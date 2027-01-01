@@ -413,7 +413,7 @@ There is an enforcement behind the advice, and it is deliberately narrow. A decl
 
 What the list actually gained at 2.2 is the point of the issue: **HEIC and HEIF**, which is what an iPhone has written by default since iOS 11; **TIFF**, which ImageSharp always decoded and two managers never offered; and ten **RAW** families - DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, PEF, SRW. RAW is read at the full-size preview every camera embeds for its own screen, so a RAW file costs less to scan than the JPEG beside it rather than more, and a photographer's catalogue is a library PDM can be pointed at.
 
-### Nothing is written to disk, which is what makes the limits real
+### An image is held in memory, which is what makes the limits real
 
 The bytes go into a pooled buffer that the content hash and the decoder both read (#260). No staging file is written to embed an image (the only copies are of a RAW file the core can read only through libraw and the native codec's own of a HEIC or AVIF, each for as long as the read takes), so `limits.maxImageBytes` is a hard ceiling rather than a policy: one enormous image is refused and the process is not.
 

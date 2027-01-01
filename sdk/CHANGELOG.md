@@ -16,6 +16,12 @@ The `info.version` of the OpenAPI document and the newest entry for that line he
 
 ---
 
+## 0.7.0
+
+| Line | Version | Change | If you do nothing |
+| --- | --- | --- | --- |
+| Core API | 3.3 | **The document names the temporary copies of a photograph.** The upload of an image, `PUT /v1/searches/{searchId}/items/{imageRef}/content`, and `limits.maxImageBytes` both said that nothing is written to disk. Two decoders need a copy there. PDM hands libraw a named file, so it writes one for a RAW file with no embedded preview it can use and for some TIFF files, and the native codec makes its own copy of every HEIC and AVIF it reads. Both copies are in the deployment's own data folder and are removed after the read; what a killed program leaves there is removed at the next start of PDM. Every image is still held in memory while it is hashed and decoded, so `limits.maxImageBytes` bounds memory as before. Only the document changes, so the version stays 3.3. | Nothing. No request and no answer changes. If you tell people that PDM never writes a photograph to disk, correct that. |
+
 ## 0.6.0
 
 | Line | Version | Change | If you do nothing |

@@ -648,10 +648,16 @@ paths:
         balance is read; `limits.maxIngestCredits` is the most a search will ever hold, which is
         what a caller sizes its own reader pool from.
 
-        **Nothing is written to disk**. The bytes go into a pooled buffer that the content
+        **The bytes are held in memory.** They go into a pooled buffer that the content
         hash and the decoder both read, so `limits.maxImageBytes` is a real ceiling rather than a
         policy: one enormous image is refused and the process is not. `credits * maxImageBytes` is
         therefore the worst case PDM has to hold, which is the whole reason the unit is an image.
+
+        **Two decoders also need a temporary copy on disk.** PDM hands libraw a named file, so it
+        writes one for a RAW file with no embedded preview it can use and for some TIFF files. The
+        native codec makes its own copy of every HEIC and AVIF it reads. Both copies are in the
+        deployment's own data folder, never in the system's temporary folder, and are removed after
+        the read. What a killed program leaves there is removed at the next start of PDM.
 
         **A transfer that stops short fails that image, and half a photograph never becomes a cache
         key.** The hash is taken as the bytes pass and closed only once the declared length has
@@ -2352,10 +2358,12 @@ components:
           minimum: 1
           description: >-
             The largest image PDM will accept on an upload. It is a hard ceiling and not advice:
-            nothing is written to disk, so an image lives in a pooled buffer while it is
-            hashed and decoded, and this is what stops one enormous file from being the whole of
-            this deployment's memory. Over it is `413 payload_too_large` and that image fails; the
-            rest of the scan is unaffected.
+            an image lives in a pooled buffer while it is hashed and decoded, and this is what stops
+            one enormous file from being the whole of this deployment's memory. Over it is
+            `413 payload_too_large` and that image fails; the rest of the scan is unaffected. Two
+            decoders also need a temporary copy on disk: libraw, for a RAW file with no embedded
+            preview PDM can use and for some TIFF files, and the native codec, for every HEIC and
+            AVIF. Both copies are in the deployment's own data folder and are removed after the read.
         maxIngestCredits:
           type: integer
           minimum: 1
@@ -3218,7 +3226,7 @@ components:
         and making PDM re-derive them means it has to be sent bytes it would not otherwise need.
         What is omitted, PDM fills in from the image itself if it receives one - and if it does not,
         the field stays empty rather than being invented. In particular there is no filesystem date
-        to fall back on: PDM has no file.
+        to fall back on: PDM receives the bytes and never the file they were read from.
 
         **Nothing readable is declared.** There is no `name` and no `displayPath`, because PDM keeps
         neither and a field nobody stores is a field somebody eventually relies on.
