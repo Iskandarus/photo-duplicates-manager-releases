@@ -32,6 +32,8 @@ Two different things are released here and they carry different numbers, because
 
 | Application | Core API | Resource manager SDK | Date |
 | --- | --- | --- | --- |
+| [0.7.2](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/v0.7.2-cm) | 3.5 | [3.5.0](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/sdk-v3.5.0) - the contract, the documents and `pdm-harness` | 2027-01-02 |
+| [0.7.1](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/v0.7.1-cm) | 3.4 | [3.4.0](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/sdk-v3.4.0) - the contract, the documents and `pdm-harness` | 2027-01-01 |
 | [0.7.0](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/v0.7.0-cm) | 3.3 | [3.3.1](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/sdk-v3.3.1) - the contract, the documents and `pdm-harness` | 2027-01-01 |
 | [0.6.0](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/v0.6.0-cm) | 3.3 | [3.3.0](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/sdk-v3.3.0) - the contract, the documents and `pdm-harness` | 2026-12-30 |
 | [0.5.0](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/v0.5.0-cm) | 3.2 | [3.2.0](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/sdk-v3.2.0) - the contract, the documents and `pdm-harness` | 2026-12-29 |
@@ -45,7 +47,7 @@ Every application release repeats its own row in its release notes, so the versi
 
 A **resource manager** is a program that owns a collection of photographs - a folder on a disk, a cloud drive, a photo service - and wants PDM to find the duplicates in it. Anybody can write one; you implement no API and serve nothing to PDM.
 
-Everything you need is one download: **[Resource manager SDK 3.3.1](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/sdk-v3.3.1)**, which is the newest `sdk-v*` release. This line names the current one; the table above says which application version it goes with.
+Everything you need is one download: **[Resource manager SDK 3.5.0](https://github.com/Iskandarus/photo-duplicates-manager-releases/releases/tag/sdk-v3.5.0)**, which is the newest `sdk-v*` release. This line names the current one; the table above says which application version it goes with.
 
 | | |
 | --- | --- |
