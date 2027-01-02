@@ -83,6 +83,10 @@ Ownership is a predicate in the query, not a filter applied afterwards. A result
 
 This is the single enforcement point for the grant model in #145. Authority for a call is `granted scopes AND the user's permissions`. The manifest is a claim, never an authorisation. Evaluated here and nowhere else, so there is one place to review and one place to get wrong.
 
+On every operation that takes JSON and a credential, the two token exchanges included, the body is read only after the credential, the rate limit and the scope were accepted. A call with a JSON `Content-Type` that is refused for one of them is answered so whatever its body holds and whatever it weighs, and no byte of it is read. The handler reads the body itself: a bound parameter would be read before the filter that authenticates.
+
+Known limit: the authority is settled when the request opens and is not asked again once the body has arrived, so an operation whose body comes slowly still completes after its manager was disabled or its grant withdrawn. The next call is refused.
+
 ### One credential, and it is never the user's
 
 **No ambient authority.** No operation in this document accepts the user's JWT or refresh cookie, and 2.0 leaves exactly one token class.
@@ -182,7 +186,7 @@ In both, the reference names something the caller already owns and is already au
 
 A `folderRef` and an `imageRef` have at most **870 characters**. A row stores a reference with the user id and `::` in front of it, and the narrowest column that takes one, the folder of a job record, holds 1000: less the widest user id, 128, and the separator, 2, that leaves 870. For a manager whose reference is the base64url of a path, that is a path of 652 bytes in UTF-8. No column had to change. Before 3.2 `Ref` stated 512, and the core did not hold to it: with a GUID user id, a `folderRef` of more than 217 characters was accepted and the search then failed.
 
-A `folderRef` over the bound is answered by `POST /v1/searches` with 400 `invalid_request`, `limit` `maxRefLength` and 870 in `limitValue`, and no search is opened. A declared `imageRef` over it is `rejected` with `invalid_request`, the search goes on with the others, and the result counts the photograph in `totalUncheckedImages` (section 8). `POST /v1/images/gone` still takes a reference of up to 2048 characters: it only looks rows up.
+A `folderRef` over the bound is answered by `POST /v1/searches` with 400 `invalid_request`, `limit` `maxRefLength` and 870 in `limitValue`, and no search is opened. A declared `imageRef` over it is `rejected` with `invalid_request`, the search goes on with the others, and the result counts the photograph in `totalUncheckedImages` (section 8). PDM does not keep such a reference. It remembers the SHA-256 of the whole text until the search ends, which is enough to count the photograph once however often it is declared and to answer bytes for it with `409 conflict`. `POST /v1/images/gone` still takes a reference of up to 2048 characters: it only looks rows up.
 
 ---
 
@@ -235,7 +239,7 @@ Resource manager contract 1.2 let one `userRef` hold several accounts at one man
 
 So `accountRef` is optional on `StartSearchRequest` and reported on `Search` and on `Result`. Three things about it are worth stating plainly, because each of them is a decision:
 
-- **PDM does not know what an account is, and this does not change that.** It never mints one, never parses one and never compares one to anything except itself. The value is kept on the job, copied onto the result, and handed straight back to the manager on every later call about those images. Since 3.2 it is also part of the key of a result, compared whole (core-database.md 3).
+- **PDM does not know what an account is, and this does not change that.** It never mints one, never parses one and never compares one to anything except itself. The value is kept on the job, copied onto the result, and handed straight back to the manager on every later call about those images. Since 3.2 it is also part of the key of a result, compared whole (core-database.md 3), and since 3.4 a report of gone photographs that names one is matched against it, whole again (section 10).
 - **Absent means the default account**, which is the meaning every call had before there was a field - the account the user connected first, the one a 1.1 call already acted on. That is what makes this a minor rather than a behaviour change.
 - **A ref belonging to nobody is refused, not replaced.** The manager is the only side that can tell, and it answers `forbidden` rather than falling back to the default, because a wrong ref that quietly became the default is a scan of the wrong drive with nothing in any log saying so.
 
@@ -261,7 +265,7 @@ Beside it, `itemsPerSecond`: how many images a second are being processed right 
 
 `percent` is **the whole search and not the running stage**. That is a correction rather than a choice: it used to be `processedItems` over `totalItems`, and those are whichever stage's own counters, so the bar filled to the end during embedding and started again from nothing when comparing began.
 
-What ends the walk moved with the direction and nothing else about this changed. In 1.x PDM pulled batches and read `isLast` off one of them; at 2.0 the caller calls `POST /v1/searches/{searchId}/complete`. Both are an explicit end of stream and neither is "the items stopped arriving", for the same reason: PDM cannot tell a finished walk from a slow one, and guessing either way is wrong. A caller that dies mid-walk leaves the search running until the API is next started, whose reconciliation marks it `interrupted`, which is the honest outcome; a caller that knows it cannot finish says so with `outcome: "failed"` and the search fails with its detail.
+What ends the walk moved with the direction and nothing else about this changed. In 1.x PDM pulled batches and read `isLast` off one of them; at 2.0 the caller calls `POST /v1/searches/{searchId}/complete`. Both are an explicit end of stream and neither is "the items stopped arriving", for the same reason: PDM cannot tell a finished walk from a slow one, and guessing either way is wrong. A caller that dies mid-walk leaves the search running until it says that the walk was lost (3.4, section 9), or until the API is stopped or next started, either of which marks it `interrupted`; a caller that knows it cannot finish says so with `outcome: "failed"` and the search fails with its detail.
 
 An ended walk may still be owed bytes it asked for, and the search waits for them. Since 3.1 `complete` can say how many of them will not come, which ends that wait (section 9).
 
@@ -359,7 +363,7 @@ An **imported result reports zero**, having scanned nothing.
 
 ### The photographs a scan did not compare (3.1)
 
-`totalUncheckedImages` on a result counts the photographs the scan left out although the file may be fine: they are over `limits.maxImageBytes`, their `imageRef` is over the 870 characters of section 5, their usable bytes never came, or processing them failed (since 3.3). Each is counted once, and none of them is in `totalBrokenImages` or `totalUnsupportedImages`. A result with a number there does not answer for the whole folder, so say it beside the groups.
+`totalUncheckedImages` on a result counts the photographs the scan left out although the file may be fine: they are over `limits.maxImageBytes`, their `imageRef` is over the 870 characters of section 5, their `contentHash`, `etag` or `mimeType` is over its length of section 9 (since 3.5), their usable bytes never came, or processing them failed (since 3.3). Each is counted once, and none of them is in `totalBrokenImages` or `totalUnsupportedImages`. A result with a number there does not answer for the whole folder, so say it beside the groups.
 
 PDM counts them itself, from what became of each declared item, and never adds up what a manager stated. It is zero for an imported result and for one saved before the field existed, where it means nobody counted.
 
@@ -395,6 +399,16 @@ Two fields carry the version rather than one, and it is deliberate. A `contentHa
 
 The issue that specified this sketched one `contentVersion` field. It became two on the way in, because the namespacing that keeps a hash from being read as an entity tag already exists inside PDM (#230) and collapsing the two on the wire would have moved that decision onto the caller, which knows less about it, and stranded every fingerprint row written before the reversal.
 
+### A declaration has a size limit (3.5)
+
+A body of `POST /v1/searches/{searchId}/items` over `limits.maxDeclarationBytes` is `413 payload_too_large`, with `limit` `maxDeclarationBytes` and the bound in `limitValue`, and nothing of it is declared. The bound is 65,536 bytes and 14,336 more for each of `maxItemsPerBatch`, 14,401,536 by default. It is derived and not configured, because it has to admit a full batch with every field at its longest and every character escaped.
+
+The body is read while it arrives, and no more items are kept than a batch may hold. Binding it whole first would make an object of every item before anything counted them, and an empty item is three bytes on the wire and far more in memory.
+
+Nothing of the body is read for a call that is refused anyway. The token, the rate limit, the scope, the owner of the search and a closed walk are checked first, then the size, then the content. An item that is `null` and a body that is not JSON are `400 invalid_request`.
+
+`contentHash` and `etag` have at most 256 Unicode characters and `mimeType` 128. The document stated those lengths before 3.5 and nothing checked them. An item over one is `rejected` with `invalid_request` and the search goes on; the result counts the photograph in `totalUncheckedImages` (section 8), and the search's `notices` says `declaration_too_long`.
+
 ### One list of formats, published (2.2)
 
 `GET /v1/capabilities` answers `formats`, with `mediaTypes` and `extensions`. It is what this deployment can turn into an embedding, and it exists because before #207 there was no such list - there were four, one per resource manager, each written by whoever built that manager.
@@ -425,7 +439,11 @@ An image answered `needsContent` that PDM does not hold is owed, and a search wa
 
 It is a way to end a wait and not a count anybody is shown. While more is owed than stated, PDM keeps waiting, because some of it may still be on its way, and a number that is too high is not an error. Nothing is given up while an upload is running: the caller may count as lost one whose answer it did not get. A search with nothing left owed and its walk closed takes no more bytes.
 
-Absent or null means the caller did not say, and the wait is as it was. Below zero is `400 invalid_request` and the walk stays open. It is not read with `outcome: "failed"`, and on a repeated call the first statement stands.
+Absent or null means the caller did not say, and the wait is as it was. Below zero is `400 invalid_request` and the walk stays open. It is not read with `outcome: "failed"` or `"interrupted"`, and on a repeated call the first statement stands.
+
+### A walk that was lost (3.4)
+
+A caller restarted in the middle of a walk finds a search that still answers `credits` and that no walk of its own feeds. PDM cannot tell that from a slow walk, so the caller says it: `complete` with `outcome: "interrupted"`. PDM stops the run, the search becomes `interrupted`, `search_interrupted` is sent, and `POST /v1/searches/{searchId}/resume` continues it. Nothing is resumed by the call. With several instances of a service, or an app on several devices of one person, each of them sees the searches of the others too, so a caller reports only a search that it started or resumed itself and whose walk it knows is gone. The answer usually reads `interrupted` already; a run that is slow to stop is answered as `running` without `credits` and becomes `interrupted` when it has stopped. `detail` and `undeliveredTotal` are not read, and the outcome is taken whatever version the caller named. A search already `interrupted` answers `200`, a walk closed with another outcome `409 conflict`, and a search that has ended `409 search_not_ingesting`. interrupted-searches.md says when the built-in managers report one.
 
 ### Credits, and why the unit is an image
 
@@ -447,7 +465,7 @@ Nothing in ingest carries `Idempotency-Key`. It was a genuine question - the res
 
 A key exists to make a `POST` that *mints* something safe to retry. An upload mints nothing: the batch already named the item, the URL already names it, and a second send of the same image is the same state. A separate key would be a second identity for a thing that has one, with a store and an expiry of its own to garbage-collect. And it would not answer the question that actually matters - whether these bytes are the bytes that were declared - which `sizeBytes` and `contentHash` do answer, and which no key could.
 
-The same reasoning covers the other two. `complete` is idempotent on the `searchId`; a second call with the same outcome is a no-op, and with a different one it is `conflict`, because a walk that completed and later claims to have failed is two statements about one fact. Declaring the same reference twice replaces the earlier declaration and recomputes the decision, which is what a manager whose walk restarts needs.
+The same reasoning covers the other two. `complete` is idempotent on the `searchId`; a second call with the same outcome is a no-op, and with a different one it is `conflict`, because a walk that completed and later claims to have failed is two statements about one fact. A search already `interrupted` answers `200` to `interrupted` and `search_not_ingesting` to the other two. Declaring the same reference twice replaces the earlier declaration and recomputes the decision, which is what a manager whose walk restarts needs.
 
 ### Resuming, and resuming a walk
 
@@ -498,12 +516,13 @@ Whether this user may delete this file is a question with exactly one correct an
 One operation, and it is the manager reporting rather than requesting: these references no longer exist, so stop naming them.
 
 - **References, not `imageId`s.** The caller has just deleted a file; it holds a reference and no id. Every call is already scoped to (user, registration), so a reference can only reach rows this caller produced.
+- **A report can name the account the files were in (3.4).** A reference names a file only within its account, and where it is a path, as on Dropbox, two accounts of one person can hold the same one. With `accountRef`, the value the search was started with, the references leave only the results of that account and the results that name no account, and a result of another account keeps the photograph. A result names no account when its search named none, when it was imported, or when it was saved before the account was recorded. It may be the one the file was deleted from, so it is always reached. A reference that no such result holds is counted in `unknownRefs`. A value over 200 characters is 400 `invalid_request` and removes nothing. Absent or blank reaches the results of every account, which is what every report did before the field, so on this operation absent does not mean the default account. The field is taken whatever version the client named, and a core before 3.4 ignores it. The cloud managers send the account the file action ran under; the local manager has no accounts and sends none.
 - **A reference PDM has never seen is not an error.** Managers delete files that were never in a duplicate group, and reporting them is right rather than wasteful. They come back as `unknownRefs` and the call is a 200, and so is a second report of the same reference, also when the two arrive at once: each counts only what it removed itself, and the other photographs of both go.
 - **A group left with fewer than two images stops being a duplicate group** and goes with them, and the result's aggregates are recomputed. Both are counted in the answer, so a client updates its page without refetching it.
 - **A report is kept whole or not at all.** The photographs, the sizes of their groups and the totals of the result change in one transaction, so no stop leaves a group whose `totalSize` is not the number of photographs it holds. A report cut short, by a stop of the core or by a caller that hangs up, leaves the result whole but still naming the deleted files: sending it again puts that right, and since the built-in managers do not, it lasts until the next scan, as after a report that was refused. A report holds the row of each result it touches from its start, and a scan or an import that replaces a result deletes that row first and leaves its groups to the cascade of the database, so on PostgreSQL the later of the two waits for the earlier and they do not deadlock.
 - **It is not `DELETE /v1/results/{resultId}`.** Deleting what PDM computed is a different act with a different scope, precisely so the two can be granted apart.
 
-A collection operation on one result was the obvious alternative and is wrong. A deleted file is gone from *every* result that names it, and a manager cannot know which results those are without asking - so a per-result shape would have made the caller do a query in order to report a fact.
+A collection operation on one result was the obvious alternative and is wrong. A deleted file is gone from *every* result of its account that names it, and from those that name no account, and a manager cannot know which results those are without asking - so a per-result shape would have made the caller do a query in order to report a fact.
 
 ### The one capability 2.0 loses outright
 
@@ -529,6 +548,8 @@ An operation that renames a reference is still the proper fix, and it is still o
 `GET /v1/results/{resultId}/export` answers with the export document as JSON, not a file attachment. A real download originates wherever the user is actually looking, which is never here: a manager's frontend builds a `Blob` from what its backend relays, and the MCP server wants the object anyway.
 
 **`POST /import/file` has no successor.** It was `multipart/form-data` for a browser's file input, and a caller here already has the bytes - it reads the file and posts the document.
+
+`limits.maxImportBytes`, 33,554,432 by default, is the size of `document` alone, in the UTF-8 bytes it was sent in. The rest of the body may add up to 65,536 bytes. A larger document is `413 payload_too_large` with `limit` `maxImportBytes` and the bound in `limitValue`; a body that cannot hold a document within the bound is refused before it is read whole. The limit of the web server is raised for the two import operations, so the number a client reads from `GET /v1/capabilities` is the one that holds.
 
 **`GET /import/result/exists` is folded into validation.** Validating a document already has to resolve which result it would land on, so `conflictsWithResultId` costs nothing and removes a route whose only job was to re-ask a question the previous call had answered - along with the window between the two calls in which the answer could change.
 
@@ -556,6 +577,8 @@ Known limits:
 
 `application/problem+json` (RFC 9457) with a stable machine `code`. A client branches and localises on `code` and never on `title` or `detail`. Full table in the OpenAPI document.
 
+A body that is not JSON of the shape of its operation is `400 invalid_request` with a problem document. A body whose `Content-Type` is not JSON is a `415`, which carries none.
+
 Pairs are kept apart where each leads a client somewhere different:
 
 | Pair | Difference |
@@ -582,7 +605,7 @@ Negotiation runs the opposite way to the resource manager contract, because here
 
 - A client sends the version it was built against. PDM behaves as `min(its own minor, that value)` and states what it served in the response header. So a client older than the deployment keeps the behaviour of the version it names, for the life of the major, and a client newer than the deployment gets the deployment's own minor, with the behaviour of that minor.
 - A client asking for a version PDM cannot serve - a different major, or a minor below the floor - gets 400 `unsupported_core_version` naming both.
-- No header means the newest behaviour the deployment has, and that is not safe even **within** a major. On a 3.3 deployment it includes pages of whole groups (section 8): a client that sends no header and divides `totalItems` by `pageSize` never reads the last groups. Across a major it is a different API, and since the path prefix no longer distinguishes majors, the header is the only thing that does. Always send it.
+- No header means the newest behaviour the deployment has, and that is not safe even **within** a major. On a deployment of 3.3 or later it includes pages of whole groups (section 8): a client that sends no header and divides `totalItems` by `pageSize` never reads the last groups. Across a major it is a different API, and since the path prefix no longer distinguishes majors, the header is the only thing that does. Always send it.
 
 ### The `/v1` prefix did not move at 2.0
 
@@ -728,7 +751,7 @@ Answered by #274, and listed because each was a real choice with a real alternat
 
 - **An upload is keyed by `imageRef` and carries no `Idempotency-Key`** (section 9). The alternative was the vocabulary the rest of this API speaks, and it would have added a second identity, a store and an expiry for a `PUT` that already names its target.
 - **A credit is one image**, rather than a byte count or a rate (section 9). The alternative that nearly won was bytes, which is the honest unit for a library of RAW files and needs a caller to declare a total before it reads; `maxImageBytes` bounds the worst case instead.
-- **"This reference is gone" is a top-level operation on references**, not a collection operation on one result (section 10). A deleted file is gone from every result that names it, and a caller cannot know which those are without asking.
+- **"This reference is gone" is a top-level operation on references**, not a collection operation on one result (section 10). A deleted file is gone from every result of its account that names it, and from those that name no account (a report that names no account reaches every account), and a caller cannot know which those are without asking.
 - **The credit balance is absolute and readable, not a delta pushed on a channel that drops messages** (sections 9 and 20).
 
 Genuinely open, and raised by this piece:
@@ -787,6 +810,12 @@ One thing in that minor is a defect fixed rather than a field added, so it is wo
 **3.2 widens `Ref`** from 512 to 870 characters (section 5) and describes `limit` and `limitValue` on `Problem`. It also keeps one result of a folder per account (section 7), a change of behaviour with no new field, and adds the optional `groupNumber` to a group of a result (section 8). A photograph refused for the length of its reference is counted in `totalUncheckedImages`, and `notices` says `reference_too_long`. No operation and no scope.
 
 **3.3 fills a page with whole groups** on both `/groups` operations. It adds no field, no operation and no scope, and it is the first behaviour that depends on the version served: the table in section 8 says what each client gets from each core. A photograph whose processing failed is counted in `totalUncheckedImages`, whatever version is served.
+
+**3.4 adds one kind on the stream**, `search_interrupted` (section 20), which tells an open connection that a search can be resumed, **one value of `outcome` on `complete`**, `interrupted`, for a walk that was lost (section 9), **and one optional request field**, `accountRef` on `POST /v1/images/gone`, which keeps a report to the results of one account and of none (section 10). It adds no operation and no scope, and nothing in it depends on the version served: a client ignores a kind it does not know, and the outcome and the field are taken whatever version the caller named.
+
+**3.5 gives a declaration a size limit** (section 9): one optional response field, `limits.maxDeclarationBytes` on `GET /v1/capabilities`, and one notice, `declaration_too_long`. The lengths of `contentHash`, `etag` and `mimeType`, stated before, are now enforced. It adds no operation and no scope, and the limits are the same for every version served.
+
+In the same release `limits.maxImportBytes` holds as stated on both import operations (section 11), and the credential is checked before the body is read on every operation that takes JSON and a credential (section 4). The version stays 3.5.
 
 **3.0 removes the one thing a caller could say, and adds nothing** (#318): `POST /v1/events`, `events:publish`, the four kinds and the two limits that bounded them. The operation was a relay into a notification channel that had had no subscriber since #251, and only one of its kinds did anything besides relaying - a number 2.3's `expectedTotal` already carries on a call the caller is making anyway. Section 19 has the record and history.md has the decision.
 
@@ -909,10 +938,11 @@ What is here instead is a plain `GET` that stays open. It carries the app token 
 | `resync` | This connection lost messages. Reconcile. | - | `stream:subscribe` |
 | `search_progress` | A running search has a new reading. | `GET /v1/searches/{searchId}` | `searches:read` |
 | `search_ended` | A search completed, failed or was cancelled. | `GET /v1/searches/{searchId}` | `searches:read` |
+| `search_interrupted` | A search was interrupted and can be resumed (3.4). | `GET /v1/searches/{searchId}` | `searches:read` |
 | `ingest_credits` | PDM will take the bytes of this many more images (2.0). | `GET /v1/searches/{searchId}` | `searches:ingest` |
 | `search_groups` | A running search has formed more duplicate groups (2.1). | `GET /v1/searches/{searchId}/groups` | `searches:read` |
 
-**`stream:subscribe` opens the channel; the fourth column is what travels on it** (#306). Each of the four messages is a reading the same caller could have asked for, and it is delivered only to a connection whose caller holds the scope that read is behind - so nothing here is a way of learning something an ordinary call would have refused. That is #246's own rule, and until #306 it was applied to `ingest_credits` alone: a registration granted `stream:subscribe` and not `searches:read` was pushed readings and counts it could not have asked for. All three search messages move together rather than one at a time, which is also why #295 filtered none of them when it added the third: filtering the newest of three kinds of one thing is a rule the next reader cannot infer.
+**`stream:subscribe` opens the channel; the fourth column is what travels on it** (#306). Each of the five messages is a reading the same caller could have asked for, and it is delivered only to a connection whose caller holds the scope that read is behind - so nothing here is a way of learning something an ordinary call would have refused. That is #246's own rule, and until #306 it was applied to `ingest_credits` alone: a registration granted `stream:subscribe` and not `searches:read` was pushed readings and counts it could not have asked for. All four search messages move together rather than one at a time: filtering one kind of one thing and not the others is a rule the next reader cannot infer.
 
 Not holding a scope is **not an error and not a refusal**. The connection opens, `hello` and the heartbeat arrive, and the kinds this caller may not be told simply never do - including for a caller that may be told nothing at all, which is held open and quiet on purpose. A grant is something an administrator may be part-way through making, and a channel that answers and says nothing is a better diagnosis of that than a `403` whose cause a caller has to guess.
 
@@ -921,6 +951,8 @@ The user half of the question was already right and is worth stating so nobody r
 `search_progress` carries the numbers `GET /v1/searches/{searchId}` answers with, because they are the same reading: every reading a scan broadcasts is kept (#228), and this is that entry pushed rather than a second measurement of it. A subscriber that also polls can never see the two disagree.
 
 `search_ended` **names the search and does not carry its result**. The result id is written by the transaction that persists the grouping, so a message that carried one would be reporting a row rather than an event - and #130 is the memory of what happens when a completion announcement races that write. Read the search; the result id is on it.
+
+`search_interrupted` is sent when the PDM process that ran a search is gone, when the registration's access is withdrawn, when the caller reports its walk lost, and when the server that runs the search is stopped. It is not an ending: the search can be resumed, so it is a kind of its own with no progress on it, sent after the status is stored. interrupted-searches.md says when it is sent and when it is not.
 
 A cancellation is the ending nothing else reports. A cancelled run unwinds on an `OperationCanceledException` and broadcasts no reading of its end, so it has the store forget its last one (#228) - and to a subscriber that is news, not silence. The search is stored as `cancelled` by then, and the next one of the same user and manager has not begun: search-progress.md, "When the next search may start".
 
@@ -944,7 +976,7 @@ A subscription is per (user, client) because that is what the credential names. 
 
 ### What it does not carry, and why
 
-The live duplicate-group preview and the "you have an interrupted search" prompt both reach the browser and neither is here. The first is a full snapshot of every group found so far, sent per tick, which is a rendering aid rather than an answer; the second is a fact a subscriber gets from `GET /v1/searches?status=interrupted`, which it reads on reconnect anyway. Adding either would be putting something on this channel that a reconcile already answers better.
+The live duplicate-group preview is not here. It is a full snapshot of every group found so far, sent per tick, which is a rendering aid rather than an answer: `search_groups` says that there is more, and the snapshot is read.
 
 Server-side prose - the broker, the observer the progress store hands readings to, and the ceilings - is `core-answer-path.md`.
 

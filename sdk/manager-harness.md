@@ -115,6 +115,8 @@ It is one listener rather than two. The manager calls `/v1` and nothing else exi
 | `limits.read` | `GET /v1/capabilities` is read **before** the first declaration |
 | `limits.batch` | no declaration is over `maxItemsPerBatch` |
 | `limits.imagebytes` | no upload is over `maxImageBytes` |
+| `limits.reference` | every item has an `imageRef`, and no `folderRef` or `imageRef` is over 870 characters |
+| `limits.declaration` | no declaration is over `maxDeclarationBytes`, and no `contentHash` or `etag` is over 256 characters, no `mimeType` over 128 |
 | `search.owned` | every ingest call names a search this caller opened |
 | `search.completed` | the walk says it is over, whether it finished or failed |
 | `search.closed` | and nothing is declared or sent after it did |
@@ -126,6 +128,10 @@ It is one listener rather than two. The manager calls `/v1` and nothing else exi
 | `stream.resync` | a subscriber that has to reconcile **reads**, rather than waiting to be told again |
 | `gone.performed` | a reported deletion had happened before it was reported |
 | `gone.shape` | a report carries references, in one call, within the batch size |
+
+A start whose `folderRef` is not a string or is blank is answered `400 invalid_request`, as PDM answers it. `images/gone` refuses a reference that is not a string, is blank, is repeated after trimming or is over 2048 characters, as PDM does, and then `gone.shape` fails.
+
+A search answers `notices` with the codes PDM would hold: `image_too_large`, `reference_too_long`, `declaration_too_long`, `unsupported_format`, `content_mismatch`, `content_never_arrived` and `upload_abandoned`. A refusal for the format or for the stated size is a notice only and fails no check. A finding names a reference longer than 44 characters by its first and last 20 characters.
 
 The `complete` step shows the `undeliveredTotal` the manager stated, or `not stated`, and one below zero is answered `400 invalid_request`, as PDM answers it. No check is settled by the number.
 
@@ -206,6 +212,7 @@ The local arm is the one whose result means the most. That manager consumes no S
 - **A response's shape against the document's schemas.** There are no responses to check: a manager serves PDM nothing. Where a *request* is malformed the harness refuses it the way PDM would, which is the same fact from the only side it still has.
 - **A device code in any other body.** The bodies of the calls other than the redeem and the two token calls are not scanned for a device code, though it is still taken out wherever the harness writes it down.
 - **Anything about a result.** No grouping is computed here, so there is nothing to page through and nothing a manager could get wrong about it that this program could see.
+- **The wait for bytes that never come.** PDM gives up on bytes that never came 300 seconds after the walk closes. The harness does not wait that long: when a walk is declared completed it adds `content_never_arrived`, or `upload_abandoned` for an upload begun and not finished, at `complete`, for every item still owed. An upload still running at `complete` is noticed when it ends unfinished.
 - **Rate limiting.** The contract has an allowance per caller and per user; a harness that enforced one would be failing managers for a number a deployment chooses, on a machine where the number is invented.
 - **A manager's own frontend.** `/workspace` is the SDK's shape rather than the published contract, so a manager written in Go has no such surface and a check of it would only ever pass for ours.
 

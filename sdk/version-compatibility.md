@@ -179,6 +179,8 @@ So, for anything in either contract whose name contains delete, recycle, move or
 - The alternative is a **new operation with a new name**, which an old manager answers with 404 and nobody loses a photo.
 - The same reading applies to the core API: PDM may not begin honouring a new field on `POST /v1/files/delete` in a way that a caller which omits the field would find surprising.
 
+`accountRef` on `POST /v1/images/gone` (core API 3.4) came in a minor although the scope of that operation, `images:forget`, is marked destructive: the report deletes no file, and a core that does not know the field ignores it and does what it did before.
+
 `Idempotency-Key` is the model to copy. It changes what a retry does, so it is required from the start rather than added later.
 
 ### 4.5 Limits and capabilities are data, not contract

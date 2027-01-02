@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: PDM Core API
-  version: 3.3.0
+  version: 3.5.0
   summary: >-
     What a resource manager's backend calls on Photo Duplicates Manager to drive the engine, to
     feed it the images its own walk found, and to be told where the work stands.
@@ -491,7 +491,9 @@ paths:
       summary: Resume an interrupted search.
       description: |
         A search is resumable while its status is `interrupted` - the run was lost to a crash or a
-        restart. Resuming produces a new `searchId` that records the one it continues from, and
+        restart, or was stopped because the server was stopped, the registration's access was
+        withdrawn or the caller reported its walk lost.
+        Resuming produces a new `searchId` that records the one it continues from, and
         reopens it for ingest.
 
         **What resumes is the caller's walk, and PDM keeps no cursor for it.** In 1.x PDM held the
@@ -806,14 +808,25 @@ paths:
         anything.
 
         **A walk that could not finish says so.** `outcome: "failed"` fails the search with the
-        detail the caller gives, which is the difference between a scan that ends and one that hangs
-        until a cleanup worker calls it interrupted. A caller that simply stops calling anything is
-        the second case, deliberately: PDM cannot tell a dead walk from a slow one, and guessing
-        would cancel somebody's scan.
+        detail the caller gives, which is the difference between a scan that ends and one that stays
+        `running` until somebody cancels it or the PDM process that runs it is gone. A caller that
+        simply stops calling anything is the second case, deliberately: PDM cannot tell a dead walk
+        from a slow one, and guessing would cancel somebody's scan.
+
+        **A walk that was lost says so too.** A caller that was restarted finds a search that still
+        answers `credits` and that no walk of its own feeds. `outcome: "interrupted"` stops the run
+        of that search and makes it `interrupted`, so the person can resume it; nothing is resumed by
+        this call. It is only for a walk nobody drives any more, and only the caller can know that.
+        With several instances of a service, or an app on several devices of one person, each of them
+        sees the searches of the others too: report only a search that you started or resumed
+        yourself and whose walk you know is gone.
+        The answer usually carries the status `interrupted` already. A run that is slow to stop is
+        answered as `running` without `credits`, and becomes `interrupted` when it has stopped.
 
         Idempotent. A second call with the same outcome answers `200` and changes nothing; with a
         different one it is `409 conflict`, because a walk that completed and later claims to have
-        failed is two statements about one fact.
+        failed is two statements about one fact. A search that is already `interrupted` answers
+        `200` to `interrupted` and `409 search_not_ingesting` to the other two.
 
         **Say how many photographs you will not send.** An image PDM answered `needsContent` and
         does not hold is owed, and a search waits for what is owed: up to
@@ -832,7 +845,8 @@ paths:
               $ref: '#/components/schemas/CompleteIngestRequest'
       responses:
         '200':
-          description: The search, with the walk closed and the total known.
+          description: >-
+            The search, with the walk closed. The total is known when the walk completed.
           headers:
             PDM-Core-Version:
               $ref: '#/components/headers/PdmCoreVersion'
@@ -850,8 +864,9 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: >-
-            `conflict` when the walk was already closed with a different outcome.
-            `search_not_ingesting` when the search was cancelled or had already failed.
+            `conflict` when the walk was already closed with a different outcome, or when the search is
+            being cancelled and has not stopped yet.
+            `search_not_ingesting` when the search was cancelled or had already ended.
           content:
             application/problem+json:
               schema:
@@ -1165,6 +1180,16 @@ paths:
         it could name that it could not have deleted. **A token that acts for several must send
         `resourceManagerId`**, because a reference means nothing without knowing whose it is, and
         omitting it is `invalid_request` rather than a guess.
+
+        **Name the account the files were in, where your references need one.** A reference may name
+        one file in each of a user's linked accounts - a path does. With `accountRef` the report
+        reaches the results scanned under that account and the results that name no account, and a
+        result of another account keeps the photograph. A result names no account when its search
+        named none, when it was imported, or when it was saved before the account was recorded: it may
+        be the one the file was deleted from, so it is always reached. PDM compares the value whole
+        with the one the search was started with and never parses it. Without `accountRef` the report
+        reaches the results of every account, as every report did before 3.4. The field is taken
+        whatever version the client named, and a core before 3.4 ignores it.
 
         **A reference PDM has never seen is not an error.** Managers delete files that were never in
         a duplicate group, and reporting them is right rather than wasteful - they are counted as
@@ -1653,6 +1678,7 @@ paths:
         | `resync` | `StreamResync` | `stream:subscribe` | This connection lost messages. Reconcile. |
         | `search_progress` | `SearchStreamMessage` | `searches:read` | A running search has a new reading. |
         | `search_ended` | `SearchStreamMessage` | `searches:read` | A search completed, failed or was cancelled. |
+        | `search_interrupted` | `SearchInterruptedMessage` | `searches:read` | A search was interrupted. It can be resumed. |
         | `search_groups` | `SearchGroupsMessage` | `searches:read` | A running search has formed more duplicate groups. |
         | `ingest_credits` | `IngestCreditsMessage` | `searches:ingest` | PDM will take the bytes of this many more images. |
 
@@ -1660,12 +1686,17 @@ paths:
         it ignores an unknown scope.
 
         `stream:subscribe` opens the channel; the scope column is what travels on it. Every one of
-        these is a reading the same caller could have pulled - `GET /v1/searches/{searchId}` for the
-        first three, `GET /v1/searches/{searchId}/groups` for `search_groups` - and it is delivered
-        only to a connection whose caller also holds the scope that read is behind. Nothing here is
-        a way of learning something an ordinary call would have refused. Not holding one of them is
-        not an error and not a refusal: the connection opens, `hello` and the heartbeat arrive, and
-        the kinds this caller may not be told never do.
+        these is a reading the same caller could have pulled - `GET /v1/searches/{searchId}/groups`
+        for `search_groups`, `GET /v1/searches/{searchId}` for every other kind about a search - and
+        it is delivered only to a connection whose caller also holds the scope that read is behind.
+        Nothing here is a way of learning something an ordinary call would have refused. Not holding
+        one of them is not an error and not a refusal: the connection opens, `hello` and the
+        heartbeat arrive, and the kinds this caller may not be told never do.
+
+        Which scopes the caller holds is settled once, when the connection opens, and stands until
+        it ends. A withdrawal of access in between is not applied to it: that is why
+        `search_interrupted` still arrives after one, although the read behind it may be refused by
+        then. The next connection is settled anew.
 
         `search_progress` carries the same numbers `GET /v1/searches/{searchId}` answers with,
         because they are the same reading: what a scan broadcasts is kept, and this is that reading
@@ -1675,6 +1706,22 @@ paths:
         `search_ended` names the search and does not carry its result. The result id is written by
         the transaction that persists the grouping, so a message asserting one would be reporting a
         row rather than an event; read the search and the result id is on it.
+
+        `search_interrupted` says that a search which was queued or running has the status
+        `interrupted` now: the PDM process that ran it is being stopped or is gone, the
+        registration's access was withdrawn while it ran, or the caller that fed it reported its walk
+        lost. It is sent after the status is stored, so a read that follows it already answers
+        `interrupted`. It is a kind
+        of its own and not a `search_ended`, because the search did not end:
+        `POST /v1/searches/{searchId}/resume` continues it. When access is withdrawn,
+        `search_ended` with `cancelled` may come first for the same search, and
+        `search_interrupted` may follow it. A scan that is slow to stop may still store its own end
+        after that, and `search_ended` then comes last. Go by the message with the later `at`. A
+        caller whose access is withdrawn may be refused the read, so the message is enough to act on
+        by itself. Not every interruption is pushed: a search marked while PDM starts, or by another
+        process of the deployment than the one this connection is open to, is found by reading. A
+        client that does not know this kind ignores it, and finds the status on its next read as
+        before 3.4.
 
         `search_groups` is the same idea one step earlier: duplicates exist long before a result
         does, and a person watching a scan of a hundred thousand photographs should not have to wait
@@ -2049,9 +2096,12 @@ components:
       description: >-
         `payload_too_large`. More items than the operative cap: `limits.maxItemsPerBatch` for a
         declared batch of enumerated items, `limits.maxOperationBatchSize` for a batch of
-        references being reported gone. The `maxItems` on the request schema is an absolute ceiling
-        across every deployment and is never permission - a deployment that caps lower is the safe
-        direction, and it is the reason a client sizes its batches from `GET /v1/capabilities`.
+        references being reported gone. Since 3.5 also a declaration whose body is over
+        `limits.maxDeclarationBytes`, which is refused before it is read whole. `limit` names the
+        one that was passed and `limitValue` is its value. The `maxItems` on the request schema is
+        an absolute ceiling across every deployment and is never permission - a deployment that caps
+        lower is the safe direction, and it is the reason a client sizes its batches from
+        `GET /v1/capabilities`.
       content:
         application/problem+json:
           schema:
@@ -2343,7 +2393,9 @@ components:
           type: integer
           format: int64
           minimum: 1
-          description: Largest accepted export document.
+          description: >-
+            The largest export document an import accepts, measured as the UTF-8 bytes of `document`
+            alone, as it was sent. The rest of the body may add up to 65,536 bytes.
         maxItemsPerBatch:
           type: integer
           minimum: 1
@@ -2352,6 +2404,17 @@ components:
             Items in one `POST /v1/searches/{searchId}/items`. The operative cap; over it is
             `413 payload_too_large`. Larger than a file-operation batch on purpose - a declaration
             is metadata and the whole point of it is to answer for a lot of images at once.
+        maxDeclarationBytes:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            The largest body of one `POST /v1/searches/{searchId}/items`, in bytes, without the
+            framing of a chunked transfer. Over it is `413 payload_too_large`, before the body is
+            read whole, and nothing of it is declared. It admits `maxItemsPerBatch` items with every
+            field at its longest and every character escaped, so a caller that sends compact JSON and
+            respects `maxItemsPerBatch` and the lengths of this document never meets it. Since 3.5; a
+            core that does not answer it states no such limit.
         maxImageBytes:
           type: integer
           format: int64
@@ -2474,7 +2537,8 @@ components:
             idea what an account is. It is minted by the resource manager (resource manager contract
             1.2), kept on the search and on the result it produces, and handed back to that manager
             on every later call about those images. Since 3.2 PDM also compares it, whole, to keep one
-            result per account.
+            result per account, and since 3.4 to find the results a `POST /v1/images/gone` with an
+            `accountRef` is about.
 
             Absent means the default account, which is the one every call made before there was a
             choice already acted on. A value the resource manager does not recognise is that
@@ -2531,7 +2595,7 @@ components:
           minimum: 0
           description: >-
             How many more images this caller may upload the bytes of right now. Absent once the
-            search accepts no more items - the walk was completed, or the search ended. It is the
+            search accepts no more items - the walk was closed, or the search ended. It is the
             same number `GET /v1/stream` pushes as `ingest_credits`, readable here because a caller
             must be able to ingest without holding that connection at all.
         createdAt:
@@ -2560,10 +2624,11 @@ components:
           description: >-
             Non-fatal things a user should be told about this scan: images refused for being over
             `limits.maxImageBytes`, images refused for an `imageRef` longer than a `Ref`
-            (`reference_too_long`), declared items whose bytes never arrived, an upload abandoned
-            part-way. Stable machine codes, localised by the client. In 1.x they described a
-            resource manager PDM had queried; they describe the ingest PDM actually saw now, which
-            is the only thing it can honestly report on.
+            (`reference_too_long`), images refused for a `contentHash`, an `etag` or a `mimeType`
+            longer than its `maxLength` (`declaration_too_long`, since 3.5), declared items whose
+            bytes never arrived, an upload abandoned part-way. Stable machine codes, localised by
+            the client. In 1.x they described a resource manager PDM had queried; they describe the
+            ingest PDM actually saw now, which is the only thing it can honestly report on.
           items:
             type: string
             maxLength: 64
@@ -2578,7 +2643,7 @@ components:
         | `completed` | finished; `resultId` is readable |
         | `cancelled` | stopped on request |
         | `failed` | stopped on an error; `error` says which |
-        | `interrupted` | the run was lost to a crash or a restart and can be resumed |
+        | `interrupted` | the run was lost to a crash or a restart, or was stopped because the server was stopped, the registration's access was withdrawn or the caller reported its walk lost; it can be resumed |
 
         `interrupted` is the state behind the resume prompt the app shows today. Terminal states are
         `completed`, `cancelled` and `failed`; `interrupted` is not terminal, which is the whole
@@ -2739,7 +2804,8 @@ components:
             The linked account the scan ran against, as the resource manager named it. Absent means
             the default account, or a resource manager that has none. It is what makes
             `connectionState: differentAccount` a statement rather than a guess, and what lets a
-            client say which account a saved result belongs to. Opaque - see
+            client say which account a saved result belongs to. A result without it hears of every
+            report of gone references, whatever account the report names. Opaque - see
             `StartSearchRequest.accountRef`.
         totalGroups:
           type: integer
@@ -2780,8 +2846,9 @@ components:
           minimum: 0
           description: >-
             Photographs this scan did not compare although the file may be fine: they are over
-            `limits.maxImageBytes`, their `imageRef` is longer than a `Ref`, their usable bytes
-            never came, or their processing failed. Each is counted once, and none of them is in
+            `limits.maxImageBytes`, their `imageRef` is longer than a `Ref`, their `contentHash`,
+            `etag` or `mimeType` is longer than its `maxLength`, their usable bytes never came, or
+            their processing failed. Each is counted once, and none of them is in
             `totalBrokenImages` or `totalUnsupportedImages`. A declared item without an `imageRef`
             names no photograph and is not counted. Neither is a `cacheOnly` item whose processing
             failed, because it is part of no result.
@@ -3335,9 +3402,10 @@ components:
             | `rejected` | this item will not be part of the search | read `error`, and do not send bytes |
 
             A `rejected` item is refused for one of three reasons and the code says which:
-            `invalid_request` for a reference that is missing or longer than a `Ref`,
-            `payload_too_large` for a declared size over `limits.maxImageBytes`, and
-            `unsupported_format` for a media type naming an image format this deployment cannot
+            `invalid_request` for a reference that is missing or longer than a `Ref`, and since 3.5
+            for a `contentHash`, an `etag` or a `mimeType` longer than its `maxLength`, counted in
+            Unicode characters, `payload_too_large` for a declared size over `limits.maxImageBytes`,
+            and `unsupported_format` for a media type naming an image format this deployment cannot
             decode.
 
             `cached` and `rejected` are not the same answer with different reasons, and conflating
@@ -3405,13 +3473,17 @@ components:
       properties:
         outcome:
           type: string
-          enum: [completed, failed]
+          enum: [completed, failed, interrupted]
           default: completed
-          description: >-
+          description: |
             `failed` when the walk could not finish: the source became unreachable, an account was
             revoked mid-scan, the process is shutting down. The search fails with `detail`, which is
-            the difference between a scan that ends and one that hangs until a cleanup worker calls
-            it interrupted.
+            the difference between a scan that ends and one that stays `running` until somebody
+            cancels it or the PDM process that runs it is gone.
+
+            `interrupted` when the walk was lost with the process that drove it, and the search can
+            be resumed. `detail` and `undeliveredTotal` are not read with it. Since 3.4; an older PDM
+            answers `400 invalid_request` and changes nothing.
         detail:
           type: string
           maxLength: 1024
@@ -3434,7 +3506,7 @@ components:
 
             Absent or null means you did not say, and what is owed is waited for as before.
             Below zero is `400 invalid_request`, and the walk stays open. It is not read with
-            `outcome: "failed"`, and on a repeated call the first statement stands.
+            `outcome: "failed"` or `"interrupted"`, and on a repeated call the first statement stands.
 
     # -- images ---------------------------------------------------------------
 
@@ -3460,6 +3532,14 @@ components:
             caller produced for this user, in several results at once, or in none.
           items:
             $ref: '#/components/schemas/Ref'
+        accountRef:
+          type: string
+          maxLength: 200
+          description: >-
+            The linked account the files were in, as `StartSearchRequest.accountRef` named it. The
+            references leave only the results of that account and the results that name no account; a
+            reference held by neither is counted in `unknownRefs`. Absent or blank means the results
+            of every account. Over 200 characters is `400 invalid_request`, and nothing is removed.
 
     ImagesGoneResponse:
       type: object
@@ -3855,6 +3935,27 @@ components:
           allOf:
             - $ref: '#/components/schemas/Timestamp'
           description: When the snapshot was taken. Order on this, not on arrival.
+
+    SearchInterruptedMessage:
+      type: object
+      description: |
+        A search was interrupted and can be resumed. The payload of `search_interrupted`.
+
+        It carries no progress, because `GET /v1/searches/{searchId}` answers none for an
+        interrupted search.
+      required: [searchId, resourceManagerId, at]
+      additionalProperties: false
+      properties:
+        searchId:
+          $ref: '#/components/schemas/Id'
+        resourceManagerId:
+          $ref: '#/components/schemas/ResourceManagerId'
+        at:
+          allOf:
+            - $ref: '#/components/schemas/Timestamp'
+          description: |
+            When PDM marked the search: the same value as the `completedAt` a read answers with, in
+            whole microseconds. Order on this, not on arrival.
 
     SearchStreamMessage:
       type: object

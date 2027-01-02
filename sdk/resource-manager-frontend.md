@@ -120,7 +120,7 @@ The **dictionaries** split the same way, one level further down. `common` - Canc
 | `DELETE /workspace/accounts/{ref?}` | Drops one link, or every one of this user's |
 | `GET /workspace/connect/done` | Where the browser lands when a flow ends. No session, no claim (section 5) |
 | `GET /workspace/roots`, `/folders` | This manager's own folders - the listing `/picker` used to serve, and since #251 the only one |
-| `GET/POST /workspace/searches`, `/searches/{id}`, `.../cancel`, `.../resume` | `/v1/searches`. The two that open a search also **start the walk that feeds it** (#276) |
+| `GET/POST /workspace/searches`, `/searches/{id}`, `.../cancel`, `.../resume` | `/v1/searches`. The two that open a search also **start the walk that feeds it** (#276), and the read of the list **reports the walks lost with an earlier process** (interrupted-searches.md) |
 | `GET/DELETE /workspace/results`, `/results/{id}`, `/results/{id}/groups` | `/v1/results` |
 | `PATCH /workspace/groups/{id}` | `/v1/groups/{id}` |
 | `GET /workspace/images/{imageRef}/thumbnail`, `/content` | **This manager's own source** (#277). Streamed, entity tag from the file itself |
@@ -138,7 +138,7 @@ Three things moved here at core API 2.0, and each one was a loop through PDM bac
 
 **A caption.** PDM used to make one `images:batchMetadata` call per page of groups and hand back `name`, `displayPath` and `available` on each image. `POST /workspace/images/describe` is that call, made by the page against the backend beside it. It is **per page and never per tile** (a page of more than a hundred photographs takes several calls, section 3g), which is the whole economy of it: a hundred tiles asked one at a time is a hundred round trips against somebody's API quota, slower than the page they annotate. A tile with no description has **no caption rather than a wrong one** - a name stored anywhere but the manager stops being true the moment somebody renames the file (#229) - and "no description" and "the manager says it is gone" are different states that the screen says different things about. `available: false` with an error other than `not_found` counts as "no description", not as gone.
 
-**A deletion.** The three-way authority check of `docs/core-api.md` section 10 collapsed to one, held by the program that can actually check it. What is left for PDM is the part nobody else can do: a deleted photograph is gone from *every* stored result that names it, and a manager cannot know which those are, so it reports the references with `POST /v1/images/gone` and PDM drops the rows, dissolves any group left below two images and recomputes the aggregates.
+**A deletion.** The three-way authority check of `docs/core-api.md` section 10 collapsed to one, held by the program that can actually check it. What is left for PDM is the part nobody else can do: a deleted photograph is gone from *every* stored result of its account that names it, and from those that name no account, and a manager cannot know which those are, so it reports the references with `POST /v1/images/gone` and PDM drops the rows, dissolves any group left below two images and recomputes the aggregates.
 
 Two decisions in that last one are worth keeping.
 
@@ -254,7 +254,7 @@ The other half is in the driver rather than on the screen, and the count is why 
 
 The empty texts follow only a successful read with no groups. The number of pages is the `totalPages` of the answer and never the count of photographs divided by the size of the page, since a page of whole groups can be shorter or longer than that size. Deleting, hiding, changing the size or a new snapshot of a running scan can leave the current page past the end while groups remain: an empty page there gives way to the last page there is, for a saved result and for a running scan.
 
-Known limit: after a change of the page size the new page is worked out from the size and not from the real number of photographs before it, which the answer does not carry. With groups that are large for the page the person lands some groups away from where they were; turning a page or two puts it right.
+**A change of the size of a page keeps the group the person was looking at.** A page of whole groups usually holds fewer photographs than its size, so the new page cannot be worked out from the sizes alone. The page with the first group of the page that was shown is looked for instead, in at most 8 reads of pages of the new size (`src/results/pageSearch.ts`), starting with the page the sizes alone suggest; until the search ends the groups and the marked page stay, and then the page changes once. A saved result numbers its groups (`groupNumber`), so each further read is of the page where the numbers read so far put the group. A running scan or an older core does not number them, so the search goes to the page the number of pages makes likely and reads outwards from it, in steps as long as the pages that the groups of the old page fill at the new size, until it meets a group that was behind the sought one, and then reads between the bounds that gives. A turn of the page or another list (hidden or visible) ends the search, and another size begins it again for the same group. A hide or a delete ends it too and reads the page the sizes alone suggest, but one sent before the size was chosen does not end it. After a failed read, Retry or the next news of a running scan goes on with it. A group that is gone or is not found leaves the nearest page known. Known limit: page size. On made-up results of 300 to 3000 groups, with numbers about 1 change in 22300 missed, by 2 pages. Without numbers none missed with groups of one length, 40 of 6789 where most groups are pairs (at most 5 pages off) and 36 of 3721 with a few groups of thousands (at most 12); in 10 of those 36 the page was further off than the one the sizes alone suggest. Where hundreds of groups are each longer than a page next to many small ones, most pages miss, by up to 141. Turning the pages puts it right.
 
 The descriptions of the photographs are applied only together with the page they belong to. A late answer for another page would otherwise replace them, a file reported missing would count as the kept copy again, and Delete could remove every existing copy of a group. The banner's Retry describes the shown page again, a long one only in the parts that were not wholly answered, and keeps the groups and the selection; a late answer for a page that was left is dropped. The selection rules a person built, and whether their panel is open, are held by the result page rather than by the panel, so they survive its states.
 
@@ -334,7 +334,7 @@ grouping stage  ->  SearchPreviewSnapshots  ->  search_groups on GET /core/v1/st
 
 ## 5. The account, which is the whole of what the three added
 
-Everything here is between the page and the backend beside it. The links are rows in that manager's own database (#229), the OAuth flow is that manager's end to end, the tokens never leave the process, and the only thing PDM is ever told is the opaque `accountRef` a scan is tagged with.
+Everything here is between the page and the backend beside it. The links are rows in that manager's own database (#229), the OAuth flow is that manager's end to end, the tokens never leave the process, and the only thing PDM is ever told about them is the opaque `accountRef` a scan is tagged with, which a report of gone photographs names again.
 
 ### 5.1 Where the browser comes back, and what re-reads the status
 
@@ -367,7 +367,7 @@ The `accountRef` is contract 1.2's and is the manager's own opaque value - like 
 
 Core API 1.4 (#250) carries `accountRef` on `StartSearchRequest`, on `Search` and on `Result`. PDM keeps it on the job, copies it onto the result and hands it back to the manager; it never learns what an account is. See section 7 of [`core-api.md`](core-api.md).
 
-A reference names a file only within its account - on Dropbox it is the path - so a delete, a recycle or a move never reaches another account than the one the result was scanned under. The manager cannot know which that is, so the call says it and the manager checks it against its own links. This wire is internal to the managers: the published contract and the harness do not carry it.
+A reference names a file only within its account - on Dropbox it is the path - so a delete, a recycle or a move never reaches another account than the one the result was scanned under. The manager cannot know which that is, so the call says it and the manager checks it against its own links. The two lists below are the managers' own wire: the published contract and the harness do not carry it. What the published contract does carry, since core API 3.4, is the account in the report that follows a file action (`POST /v1/images/gone`, section 10 of [`core-api.md`](core-api.md)).
 
 - `accountRef` is an optional field in the bodies of `POST /workspace/files/recycle`, `files/delete`, `files/move` and `images/describe`.
 - `accountRef` is an optional query value of `GET /workspace/images/{imageRef}/thumbnail`, `images/{imageRef}/content` and `folders`.
@@ -384,6 +384,10 @@ A reference names a file only within its account - on Dropbox it is the path - s
 | nothing | several | 409 `conflict` |
 
 A 403 or a 409 refuses the whole call: nothing is changed, there are no `results` and nothing is reported gone. An account disconnected while a call runs does not move the rest to another one: the answer is 207 and the remaining items are `failed` with `forbidden`.
+
+**The report of what is gone names the account the call ran under**, also when the call named none and only one was ever linked. The references then leave only the results of that account and the results that name no account, so a photograph deleted at a path in one Dropbox account stays in the results of another that holds a file at that path. A result that names no account has to be reached: the call may have come from that very result, and scoped to the account alone the report would leave the deleted photograph in it.
+
+Known limit: when two linked Dropbox accounts are members of one shared folder, the same path can be the same file. A delete in one account leaves it in the results of the other until the next scan, since PDM cannot tell the two apart.
 
 A long selection goes in several calls (section 3c), and each settles its account anew. For a result that names its account that changes nothing. For one that names none, an account linked between two calls would be taken by the second, although the result was not scanned under it, so the page sends no further call after one whose every item failed with `auth_required`.
 

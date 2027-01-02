@@ -18,6 +18,9 @@ pdm-resource-manager-sdk-3.0.1.zip     the same contract, a clearer guide
 pdm-resource-manager-sdk-3.1.0.zip     core API 3.1: a device may sign in with a code
 pdm-resource-manager-sdk-3.2.0.zip     core API 3.2: a reference may have 870 characters, a result per account
 pdm-resource-manager-sdk-3.3.0.zip     core API 3.3: a page of a result holds whole groups
+pdm-resource-manager-sdk-3.3.1.zip     the same contract, which now names the temporary copies PDM makes
+pdm-resource-manager-sdk-3.4.0.zip     core API 3.4: the stream says that a search was interrupted, and a lost walk can be reported
+pdm-resource-manager-sdk-3.5.0.zip     core API 3.5: a declaration has a size limit, and a text that is too long refuses its photograph
 ```
 
 The first two numbers are the **core API version**, which is what your client negotiates with the `PDM-Core-Version` header on every request; the third counts re-publications of the same contract and means nothing to a client. A `.sha256` sits beside the zip.
@@ -29,10 +32,10 @@ PDM's own source is private, so what is in that zip is the whole of what an impl
 There is nothing to install in order to *write* a manager: it is an HTTP client of the contract, in whatever language you like. There is one tool worth having in order to *check* one, and it is **on the same release, under the same number**:
 
 ```text
-pdm-harness-3.3.0-win-x64.zip          one self-contained file, nothing to install
-pdm-harness-3.3.0-linux-x64.tar.gz
-pdm-harness-3.3.0-osx-arm64.tar.gz
-pdm-harness-3.3.0-osx-x64.tar.gz
+pdm-harness-3.5.0-win-x64.zip          one self-contained file, nothing to install
+pdm-harness-3.5.0-linux-x64.tar.gz
+pdm-harness-3.5.0-osx-arm64.tar.gz
+pdm-harness-3.5.0-osx-x64.tar.gz
 ```
 
 `pdm-harness` plays the core on a loopback port and tells you what your manager got wrong; section 11a below says what it is for and [`manager-harness.md`](manager-harness.md) is the whole of it. One version covers both halves on purpose - a tool and a guide out of one release cannot disagree about which contract they describe. On macOS and Linux, `chmod +x pdm-harness` after unpacking. (There used to be a different tool, `pdm-conformance`, which checked a manager against the contract it *served*. It went with that contract - see [`resource-manager-api.md`](resource-manager-api.md).)
@@ -148,6 +151,8 @@ Per batch:
 
 `contentHash` and `etag` are what make a repeat scan free. Either is enough; a manager that supplies neither is correct, and pays for it by uploading a library it has already uploaded once.
 
+`contentHash` and `etag` have at most 256 Unicode characters, and `mimeType` 128. An item over one of them is `rejected` with `invalid_request`, the search goes on with the others, and its `notices` says `declaration_too_long` (3.5). Send a hash of a longer value rather than cutting it, because two versions of a file may begin the same. The whole body has a limit too, `limits.maxDeclarationBytes` of `GET /core/v1/capabilities` (3.5), and over it the call is `413 payload_too_large` and nothing of it is declared. A batch in compact JSON within `limits.maxItemsPerBatch` and the field lengths never meets it; if you indent your JSON or send fields of your own, compare the size of your body with it.
+
 ### Enumerate what PDM can read
 
 `GET /core/v1/capabilities` answers `formats`, with `mediaTypes` and `extensions`. It is what this deployment can turn into an embedding, and it is the only list worth filtering your walk against: your service knows what it can serve you, and what PDM can decode is PDM's to say. Use whichever spelling suits your source - names or types - and match case-insensitively.
@@ -170,11 +175,15 @@ The balance is on the answer to every batch, on `GET /core/v1/searches/{id}`, an
 
 **Say how many you will not send.** Count the images PDM answered `needsContent` that you could not deliver (the file is gone, your service refuses it for good, your attempts are used up) and send the number as `undeliveredTotal` (3.1). Leave out the ones PDM answered `rejected`. Without it the search waits for them, up to `limits.ingestPartialSeconds` after this call; with it the search goes on as soon as no more than that number is owed.
 
-The result counts what was left out as `totalUncheckedImages`: these, the files over `limits.maxImageBytes`, the photographs whose `imageRef` is over 870 characters, and the ones PDM could not process. Show it beside the groups, because a result with a number there does not answer for the whole folder.
+The result counts what was left out as `totalUncheckedImages`: these, the files over `limits.maxImageBytes`, the photographs whose `imageRef` is over 870 characters or whose `contentHash`, `etag` or `mimeType` is over its length, and the ones PDM could not process. Show it beside the groups, because a result with a number there does not answer for the whole folder.
 
 ### Resuming, and what PDM cannot hand back
 
-A search whose run was lost to a crash or a restart is `interrupted`, and `POST /core/v1/searches/{searchId}/resume` opens it again. Three things about the answer are worth knowing before you offer a Continue button.
+A search whose run was lost to a crash, a restart or a stop of the server is `interrupted`, and `POST /core/v1/searches/{searchId}/resume` opens it again. A withdrawal of your access stops a running search the same way. A page you hold open learns of it from `search_interrupted` on the stream (3.4), which carries `searchId`, `resourceManagerId` and `at`; when your access is withdrawn, `search_ended` with `cancelled` may come first. **If your backend relays only the kinds it knows to its own page, add this one.** It is not sent for every interruption, so keep reading the searches when your page opens.
+
+**A walk you lost is yours to report (3.4).** If your process is restarted in the middle of a walk, the search stays `running` and PDM cannot tell that nothing feeds it. When your user's page reads its searches, take every one that answers `credits` and that no walk of yours feeds, call `complete` on it with `outcome: "interrupted"`, and read the searches again: it is `interrupted` now and can be resumed. A run that is slow to stop reads `running` without `credits` for a little longer. Never report a search whose start or resume you are still waiting for an answer to, or one you are cancelling: PDM may hold it before your walk exists. If you run more than one instance, or your app runs on several devices of one person, each of them sees the searches of the others: report only a search that you started or resumed yourself and whose walk you know is gone. A `409` is harmless: the walk was closed or the search ended in the meantime. A PDM older than 3.4 answers `400 invalid_request` and changes nothing.
+
+Three things about the answer are worth knowing before you offer a Continue button.
 
 - **It is a new search.** The response carries a new `searchId` with `resumedFromSearchId` naming the old one, so the walk you start is keyed by the new id. There is no cursor to pick up: PDM keeps none, because the walk is yours. Walk your resource again from the top - an unchanged library re-declares its contents and uploads nothing (`cached`), which is what makes that cheap.
 - **`folderRef` and `accountRef` come back on it**, and they are the search's own. Take both from the answer rather than from whatever your screens are set to now: a person can have moved on to another account between the interruption and the Continue, and their scan did not.
@@ -206,11 +215,12 @@ Three things to know before you draw it. It is a **snapshot and not an accumulat
 
 ## 7. When a file goes away
 
-You deleted it, the user deleted it elsewhere, it moved and your reference changed. Whatever the cause, `POST /core/v1/images/gone` reports the references, and PDM drops them from every stored result that names them - which is the part you cannot do, because you do not know which results those are.
+You deleted it, the user deleted it elsewhere, it moved and your reference changed. Whatever the cause, `POST /core/v1/images/gone` reports the references, and PDM drops them from every stored result that names them, or, when the report names an account, from those of that account and those that name no account - which is the part you cannot do, because you do not know which results those are.
 
-Two rules worth stating:
+Three rules worth stating:
 
 - **Report a move only when the reference actually changed.** A source that addresses a file by an id keeps that id across a move; reporting it gone would cost the photograph its duplicate groups for nothing. A source that addresses a file by its path has a new reference and must report the old one.
+- **Name the account if your references are paths, or may be the same in two accounts of one person (3.4).** Send `accountRef` in the report, the value you started the search with, for the account the files were in. Without it a file you deleted in one account also leaves the results of another that holds the same reference, although that file is still there. A result of another account then keeps the photograph; a result that names no account (its search named none, it was imported, or it was saved before the account was recorded) is always reached. A reference that no such result holds is counted in `unknownRefs`. At most 200 characters, absent or blank reaches every account, and a PDM older than 3.4 ignores the field and does that too.
 - **`images:forget` is narrowed by no user permission**, deliberately. The deletion already happened, and gating the report would leave a read-only user's results naming files that do not exist, for ever.
 
 ---
@@ -236,7 +246,7 @@ Nothing about that path is required. A manager whose frontend is opened somewher
 
 ## 10. Versioning
 
-Send `PDM-Core-Version` on every request with the version you were built against; PDM answers with what it served. The minor is negotiated down to the older side: an older manager keeps the behaviour of the version it names, and a manager newer than the deployment gets the deployment's own minor, with the behaviour of that minor, so keep handling what an older core answers. **Without the header you get the newest behaviour the deployment has**, and that is not only new fields: on a 3.3 deployment it includes pages of whole groups, where a client that divides `totalItems` by `pageSize` never reads the last groups. A **major** is refused rather than degraded, with both versions named - so a client written against an earlier major gets a diagnosis and not a mystery. This deployment serves 3.3; a client asking for 1.x or 2.x is answered `400 unsupported_core_version` naming both sides.
+Send `PDM-Core-Version` on every request with the version you were built against; PDM answers with what it served. The minor is negotiated down to the older side: an older manager keeps the behaviour of the version it names, and a manager newer than the deployment gets the deployment's own minor, with the behaviour of that minor, so keep handling what an older core answers. **Without the header you get the newest behaviour the deployment has**, and that is not only new fields: on a deployment of 3.3 or later it includes pages of whole groups, where a client that divides `totalItems` by `pageSize` never reads the last groups. A **major** is refused rather than degraded, with both versions named - so a client written against an earlier major gets a diagnosis and not a mystery. This deployment serves 3.5; a client asking for 1.x or 2.x is answered `400 unsupported_core_version` naming both sides.
 
 The rules are [`version-compatibility.md`](version-compatibility.md), and every change is in [`contracts/CHANGELOG.md`](CHANGELOG.md), whose second column is written for an implementer who does nothing.
 
@@ -257,7 +267,7 @@ The rules are [`version-compatibility.md`](version-compatibility.md), and every 
 
 ### 11a. And check it against something that answers back
 
-Every line above is a sequence you have to get right, and a sequence is a poor thing to check by reading. `pdm-harness` is a program that **plays the core**: it serves the caller's half of this contract on a loopback port, records what your manager sends, and says which of twenty-one rules it broke and at which call.
+Every line above is a sequence you have to get right, and a sequence is a poor thing to check by reading. `pdm-harness` is a program that **plays the core**: it serves the caller's half of this contract on a loopback port, records what your manager sends, and says which of twenty-three rules it broke and at which call.
 
 ```text
 pdm-harness --ui
